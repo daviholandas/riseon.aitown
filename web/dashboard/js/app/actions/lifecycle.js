@@ -12,7 +12,7 @@ import { navigationActions } from './navigation.js';
 
 // change runs one write on a task. It returns the answer, or null when it failed; the error is in a toast and the form
 // stays open with what the owner wrote.
-async function change(item, label, call, done) {
+async function change(item, label, call, done, onError) {
   const key = itemKey(item.repo, item.number);
   if (state.pendingItems[key]) return null;
   state.pendingItems[key] = { action: 'lifecycle', label };
@@ -25,7 +25,9 @@ async function change(item, label, call, done) {
   } catch (err) {
     if (handleAuthError(err)) return null;
     if (isItemObject(err.data?.item)) applyItemUpdate(err.data.item);
-    showToast(err instanceof ApiError ? err.message : 'Não foi possível concluir a ação.', 'error');
+    const msg = err instanceof ApiError ? err.message : 'Não foi possível concluir a ação.';
+    if (onError) onError(msg);
+    showToast(msg, 'error');
   } finally {
     delete state.pendingItems[key];
     notify({ userAction: true });
@@ -48,25 +50,25 @@ function leave(item) {
 }
 
 export const lifecycleActions = {
-  returnItem(item, { to, reason, keepCode }) {
+  returnItem(item, { to, reason, keepCode }, onError) {
     return change(item, `Devolvendo para ${stageLabel(to)}…`,
       () => api.returnItem(item.repo, item.number, { from: item.stage, to, reason, keepCode }),
-      `Task #${item.number} devolvida para ${stageLabel(to)}.`);
+      `Task #${item.number} devolvida para ${stageLabel(to)}.`, onError);
   },
 
-  refineItem(item, note = '') {
-    return change(item, 'Chamando o Lead…', () => api.refineItem(item.repo, item.number, note), 'O Lead vai refinar a task.');
+  refineItem(item, note = '', onError) {
+    return change(item, 'Chamando o Lead…', () => api.refineItem(item.repo, item.number, note), 'O Lead vai refinar a task.', onError);
   },
 
-  editItem(item, { title, description, specification }) {
+  editItem(item, { title, description, specification, contentVersion }, onError) {
     return change(item, 'Salvando…',
       () => api.editItem(item.repo, item.number, {
-        content_version: item.content_version, title, description, specification,
-      }), 'Task atualizada.');
+        content_version: contentVersion ?? item.content_version, title, description, specification,
+      }), 'Task atualizada.', onError);
   },
 
-  async archiveItem(item, reason = '') {
-    const answer = await change(item, 'Arquivando…', () => api.archiveItem(item.repo, item.number, reason), `Task #${item.number} arquivada.`);
+  async archiveItem(item, reason = '', onError) {
+    const answer = await change(item, 'Arquivando…', () => api.archiveItem(item.repo, item.number, reason), `Task #${item.number} arquivada.`, onError);
     if (answer) leave(item);
     return answer;
   },
@@ -77,16 +79,16 @@ export const lifecycleActions = {
     return answer;
   },
 
-  async deleteItem(item, confirm) {
+  async deleteItem(item, confirm, onError) {
     const answer = await change(item, 'Excluindo…',
       () => api.deleteItem(item.repo, item.number, { content_version: item.content_version, confirm }),
-      `Task #${item.number} excluída.`);
+      `Task #${item.number} excluída.`, onError);
     if (answer) leave(item);
     return answer;
   },
 
-  async followUpItem(item, payload) {
-    const created = await change(item, 'Criando…', () => api.followUpItem(item.repo, item.number, payload), 'Nova task criada.');
+  async followUpItem(item, payload, onError) {
+    const created = await change(item, 'Criando…', () => api.followUpItem(item.repo, item.number, payload), 'Nova task criada.', onError);
     if (isItemObject(created)) {
       applyItemUpdate(created);
       navigationActions.openItem(created.repo, created.number);
@@ -94,10 +96,10 @@ export const lifecycleActions = {
     return created;
   },
 
-  answerReadiness(item, answers) {
+  answerReadiness(item, answers, onError) {
     return change(item, 'Enviando respostas…',
       () => api.answerReadiness(item.repo, item.number, { content_version: item.content_version, answers }),
-      'Respostas enviadas.');
+      'Respostas enviadas.', onError);
   },
 
   setDivision(item, choice) {

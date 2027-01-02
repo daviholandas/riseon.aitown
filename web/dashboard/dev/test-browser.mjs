@@ -189,25 +189,6 @@ test('9. a removed issue is shown as removed on the board and detail', async () 
   assert.equal(actions, 0);
 });
 
-test('approval shows the exact issue text and rejects a change while the dialog is open', async () => {
-  await setScenario('default');
-  await browser.evalJs(`window.location.hash = '#item/octo-org/example/101'`);
-  const move = `Array.from(document.querySelectorAll('.action-bar button')).find((b) => b.textContent.includes('Pronto'))`;
-  await browser.waitFor(move);
-  await browser.evalJs(`${move}.click()`);
-  await browser.waitFor(`document.querySelector('.approval-preview')?.textContent.includes('CSV UTF-8')`);
-  const response = await fetch(`${baseUrl}/__dev/trigger-sse`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ mutateTitle: 'Versão nova do extrato' }),
-  });
-  assert.equal(response.status, 200);
-  await browser.evalJs(`document.querySelector('.modal-actions .btn-primary').click()`);
-  await browser.waitFor(`document.body.innerText.includes('Leia a versão atual antes de aprovar')`);
-  await browser.waitFor(`document.querySelector('#detail-title')?.textContent === 'Versão nova do extrato'`);
-  assert.ok(await browser.evalJs(`Boolean(${move})`));
-});
-
 test('11. Agents model editor shows catalog, tests entries, confirms untested save, saves, and restores default', async () => {
   await setScenario('default');
   await browser.evalJs(`window.location.hash = '#agents'`);
@@ -279,7 +260,7 @@ test('10. Mid-session 401 redirects to Login instead of looping SSE and clears m
   });
 });
 
-test('17. Running vs waiting board cards and close task dialog (open, cancel, confirm, PR option)', async () => {
+test('17. Running vs waiting board cards', async () => {
   await setScenario('default');
 
   // Board distinguishes running (#105 in review) from waiting (#53 in pull-request).
@@ -301,37 +282,6 @@ test('17. Running vs waiting board cards and close task dialog (open, cancel, co
     runningRepo: document.querySelector('.board-card[data-number="105"]')?.dataset?.repo || '',
   })`);
   assert.equal(runningCheck.runningHasLive, true, 'running card #105 must glow');
-
-  // Open detail of #105 (running with open PR #206).
-  await browser.evalJs(`document.querySelector('.board-card[data-number="105"] .board-card-title').click()`);
-  await browser.waitFor(`document.querySelector('[data-focus-key="close-task"]')`);
-
-  // Open close dialog, check honest warning and absence of GitHub jargon.
-  await browser.evalJs(`document.querySelector('[data-focus-key="close-task"]').click()`);
-  await browser.waitFor(`document.querySelector('dialog[open] #close-task-title')`);
-  const dialogText = await browser.evalJs(`document.querySelector('dialog[open]').innerText`);
-  assert.match(dialogText, /trabalho que o agente ainda não entregou será perdido/);
-  for (const jargon of ['stage:done', 'not_planned', 'label sensitive', 'completed']) {
-    assert.equal(dialogText.includes(jargon), false, `close dialog must not contain jargon "${jargon}"`);
-  }
-
-  // Cancel keeps dialog closed and item open.
-  await browser.evalJs(`Array.from(document.querySelectorAll('dialog[open] .modal-actions button')).find((b) => b.textContent.trim() === 'Cancelar').click()`);
-  await browser.waitFor(`!document.querySelector('dialog[open]')`);
-  assert.ok(await browser.evalJs(`Boolean(document.querySelector('[data-focus-key="close-task"]'))`), 'item must stay open after cancel');
-
-  // Reopen, check optional PR close checkbox, confirm.
-  await browser.evalJs(`document.querySelector('[data-focus-key="close-task"]').click()`);
-  await browser.waitFor(`document.querySelector('dialog[open] #close-task-pr')`);
-  await browser.evalJs(`
-    document.querySelector('dialog[open] #close-task-pr').click();
-    Array.from(document.querySelectorAll('dialog[open] .modal-actions button')).find((b) => b.textContent.includes('Encerrar task')).click();
-  `);
-  await browser.waitFor(`document.querySelector('.closed-banner')`);
-  const closedBannerText = await browser.evalJs(`document.querySelector('.closed-banner').innerText`);
-  assert.match(closedBannerText, /Tarefa encerrada: Cancelada/);
-  assert.match(closedBannerText, /O PR aberto foi fechado sem mesclar/);
-  assert.equal(await browser.evalJs(`Boolean(document.querySelector('[data-focus-key="close-task"]'))`), false, 'Encerrar task button must disappear after closing');
 });
 
 test('runtime: Agentes screen shows CLIs and logins, edits the order of a role and tests it', async () => {

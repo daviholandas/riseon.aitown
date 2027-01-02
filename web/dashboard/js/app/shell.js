@@ -3,6 +3,7 @@
 export {
   AWAITING_OWNER_MERGE_CHIP,
   EVENT_KIND_LABELS,
+  FAILURE_KIND_LABELS,
   PROJECT_PAUSED_MESSAGE,
   PROJECT_PAUSED_RESUME_NOTE,
   STAGING_UNCONFIGURED_MESSAGE,
@@ -22,6 +23,8 @@ export {
   closureOutcomeLabel,
   eventText,
   explainFailure,
+  findFailingPhaseLabel,
+  findFailingStep,
   formatCorrections,
   formatDateTime,
   formatDurationBetween,

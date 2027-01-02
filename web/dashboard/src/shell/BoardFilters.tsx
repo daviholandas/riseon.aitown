@@ -31,7 +31,7 @@ export function BoardFilters({ collapsed, onExpand, choose }: { collapsed: boole
       aria-current={onArchive ? 'page' : undefined}
       onClick={choose(() => actions.navigate('archive'))}
     >
-      <Icon name="clock" className="icon icon-nav" />
+      <Icon name="archive" className="icon icon-nav" />
       <span className="sidebar-label">{t('archive.nav')}</span>
     </button>
   );

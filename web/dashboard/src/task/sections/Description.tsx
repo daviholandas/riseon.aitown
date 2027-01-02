@@ -13,20 +13,15 @@ import {
 } from '../../../js/app/shell.js';
 import { t, type MessageKey } from '../../i18n';
 import { Chip } from '../../ui/parts';
-
-const PLAN_BLOCK_RE = /\n?<!-- aitown:plan -->[\s\S]*?<!-- \/aitown:plan -->\n?/g;
+import { stripGeneratedBlocks } from '../body';
 
 const RELATION_LABELS: Record<string, MessageKey> = {
   follow_up: 'desc.relation.follow_up',
   origin: 'desc.relation.origin',
 };
 
-function stripPlanBlock(markdown: string): string {
-  return markdown.replace(PLAN_BLOCK_RE, '\n');
-}
-
 export function Description({ task }: { task: TaskDetail }) {
-  const cleaned = sanitizeText(stripPlanBlock(task.body_markdown || ''));
+  const cleaned = sanitizeText(stripGeneratedBlocks(task.body_markdown || ''));
   const hasBody = cleaned.trim().length > 0;
   const mdRef = useRef<HTMLDivElement>(null);
 
