@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 207 207" fill="none" role="img" aria-label="Google Antigravity (agy)">
+      <defs>
+        <linearGradient id="agyGrad" x1="20" y1="185" x2="185" y2="25" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stop-color="#00B95C"/>
+          <stop offset="35%" stop-color="#3186FF"/>
+          <stop offset="70%" stop-color="#FBBC04"/>
+          <stop offset="100%" stop-color="#FC413D"/>
+        </linearGradient>
+      </defs>
+      <path fill="url(#agyGrad)" d="M175.277 181.636c9.913 7.435 24.783 2.479 11.152-11.152-40.893-39.654-32.218-148.702-83.025-148.702-50.806 0-42.132 109.048-83.025 148.702-14.87 14.87 1.24 18.587 11.153 11.152 38.415-26.022 35.936-71.872 71.872-71.872s33.458 45.85 71.873 71.872"/>
+    </svg>
