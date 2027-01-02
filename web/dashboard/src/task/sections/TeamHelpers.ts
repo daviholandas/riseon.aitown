@@ -1,4 +1,4 @@
-import { agentLabel, partNameById } from '../plan';
+import { agentLabel, partNameById } from '../plan.ts';
 import {
   sanitizeSingleLine,
   type AgentSpec,

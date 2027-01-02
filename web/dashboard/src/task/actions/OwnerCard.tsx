@@ -728,6 +728,33 @@ export function OwnerCard({ task }: { task: TaskDetail }) {
     );
   }
 
+  if (canRetry) {
+    return (
+      <>
+        {closingAlert}
+        <section className="af-card af-rail-warn owner-card" aria-labelledby="stopped-card-heading">
+          <div className="af-row owner-card-head">
+            <Chip tone="warn">{t('taskActions.stoppedChip')}</Chip>
+          </div>
+          <p id="stopped-card-heading" className="owner-card-copy">
+            {t('taskActions.stoppedText')}
+          </p>
+          <div className="owner-actions">
+            <button
+              type="button"
+              className="af-btn af-btn-forge"
+              data-focus-key="problem-retry"
+              disabled={pending}
+              onClick={() => void actions.retryItem(task)}
+            >
+              {t('taskActions.problemRetry')}
+            </button>
+          </div>
+        </section>
+      </>
+    );
+  }
+
   const notes: ReactNode[] = [];
   if (closingAlert) notes.push(<div key="closing">{closingAlert}</div>);
   if (removed) {

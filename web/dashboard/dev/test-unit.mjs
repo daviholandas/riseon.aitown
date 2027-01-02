@@ -6,7 +6,6 @@ import assert from 'node:assert/strict';
 import { pickActiveTask } from '../js/app/active-task.js';
 import {
   NO_DATA,
-  agentText,
   OWNER_ACTION_LABELS,
   STEP_KIND_LABELS,
   awaitingOwnerMergeMessage,
@@ -16,7 +15,6 @@ import {
   findFailingStep,
   formatDurationMs,
   formatHours,
-  formatInputTokensLine,
   formatInt,
   formatNullable,
   formatPercent,
@@ -24,13 +22,9 @@ import {
   guidanceForProblem,
   PROJECT_PAUSED_MESSAGE,
   PROJECT_PAUSED_RESUME_NOTE,
-  canFinishWithoutStaging,
   isAwaitingOwnerMerge,
-  isClosed,
   isProjectPaused,
   isRemoved,
-  isStagingUnconfigured,
-  problemMeta,
   workStatusMeta,
   needsMoveConfirmation,
   notifyMeta,
@@ -43,26 +37,12 @@ import {
   summarizeTrace,
 } from '../js/format.js';
 import { renderSafeMarkdown } from '../js/markdown.js';
-import { stageStepper } from '../js/ui.js';
 import { renderMetricsView } from '../js/views/metrics.js';
 import { renderHealthView } from '../js/views/health.js';
-import { renderDetailView } from '../js/views/detail.js';
 import { validateDraftChain } from '../js/views/agents.js';
-import {
-  MESSAGE_MODE_LABELS,
-  MESSAGE_STATE_LABELS,
-  PART_STATE_META,
-  agentLabel,
-  availableMessageModes,
-  availableMessageReceivers,
-  layoutPlanParts,
-  orderPlanParts,
-  partWaitLines,
-  renderLeadTurnsSection,
-  renderPlanSection,
-  sumPartBudgets,
-  waitReasonLabel,
-} from '../js/views/orchestration.js';
+import { computeLayout } from '../src/task/floor/layout.ts';
+import { agentLabel, layoutPlanParts, orderPlanParts, partWaitLines, waitReasonLabel } from '../src/task/plan.ts';
+import { PART_STATE_ICONS, sumPartBudgets } from '../src/task/sections/TeamHelpers.ts';
 
 test('safeHttpsUrl allows only valid https URLs', () => {
   assert.equal(safeHttpsUrl('https://github.com/octo-org/example/pull/1'), 'https://github.com/octo-org/example/pull/1');
@@ -257,48 +237,6 @@ test('renderMetricsView distinguishes online, offline, and unknown node.up state
   assert.equal(nodeText(badgeOf(cards[2])), NO_DATA);
   assert.equal(badgeOf(cards[3]).className, 'badge');
   assert.equal(nodeText(badgeOf(cards[3])), NO_DATA);
-});
-
-test('renderDetailView uses latest run fallback and enables retry on stopped and stop on queued', () => {
-  const render = (item) =>
-    withFakeDoc(() =>
-      renderDetailView(
-        { detail: { loading: false, error: null, data: item }, route: { repo: item.repo, number: item.number } },
-        { navigate() {}, openItem() {}, moveItem() {}, acceptHistory() {}, retryItem() {}, stopItem() {} },
-      ),
-    );
-  const buttons = (root) => collectNodes(root).filter((n) => n.tagName === 'button').map((b) => nodeText(b));
-  const base = { repo: 'octo-org/example', number: 42, title: 'Fix', stage: 'in-progress', blocked: false, allowed_moves: [] };
-
-  const stoppedRoot = render({
-    ...base,
-    runs: [
-      { id: '1', role: 'engineer', attempt: 1, state: 'failed', summary: 'old summary' },
-      { id: '2', role: 'engineer', attempt: 2, state: 'stopped', summary: 'latest summary' },
-    ],
-  });
-  const claim = collectNodes(stoppedRoot).find((n) => n.className.includes('vs-card-claim'));
-  assert.match(nodeText(claim), /latest summary/);
-  assert.equal(buttons(stoppedRoot).some((t) => t.includes('Tentar novamente')), true);
-  assert.equal(buttons(stoppedRoot).some((t) => t.includes('Parar execução')), false);
-
-  const queuedRoot = render({
-    ...base,
-    runs: [
-      { id: '1', role: 'engineer', attempt: 1, state: 'failed', summary: 'old' },
-      { id: '2', role: 'engineer', attempt: 2, state: 'queued', summary: 'queued summary' },
-    ],
-  });
-  assert.equal(buttons(queuedRoot).some((t) => t.includes('Parar execução')), true);
-  assert.equal(buttons(queuedRoot).some((t) => t.includes('Tentar novamente')), false);
-
-  const removedRoot = render({
-    ...base,
-    removed: true,
-    runs: [{ id: '1', role: 'engineer', attempt: 1, state: 'stopped', summary: 'stopped' }],
-  });
-  assert.equal(buttons(removedRoot).some((t) => t.includes('Tentar novamente')), false);
-  assert.equal(buttons(removedRoot).some((t) => t.includes('Parar execução')), false);
 });
 
 test('sanitizeText neutralizes ANSI escapes, OSC hyperlinks, bidi overrides, and control chars', () => {
@@ -504,7 +442,7 @@ test('explainFailure maps every known dispatcher reason in pt-BR and falls back 
   assert.match(unknown.next, /Ver detalhes técnicos/);
 });
 
-test('formatReviewFindings, shortenRunSummary, runCurrentActivity, and closed default details', () => {
+test('formatReviewFindings, shortenRunSummary, runCurrentActivity', () => {
   assert.equal(formatReviewFindings({ decision: 'approved', findings: {} }), '0 achados');
   assert.equal(
     formatReviewFindings({ decision: 'changes_requested', findings: { low: 2, critical: 1, high: 1, medium: 1 } }),
@@ -526,114 +464,6 @@ test('formatReviewFindings, shortenRunSummary, runCurrentActivity, and closed de
     ),
     'Rodando testes',
   );
-
-  const item = {
-    repo: 'octo-org/example',
-    number: 99,
-    title: 'Teste resumo',
-    stage: 'review',
-    blocked: false,
-    allowed_moves: [],
-    runs: [
-      {
-        id: 'r-old-fail',
-        role: 'engineer',
-        state: 'failed',
-        provider: 'minimax',
-        model: 'minimax-m2',
-        attempt: 1,
-        started_at: '2026-12-30T09:50:00Z',
-        finished_at: '2026-12-30T09:55:00Z',
-        error: 'O Engineer devolveu uma árvore sem alterações.',
-      },
-      {
-        id: 'r-rev',
-        role: 'reviewer',
-        state: 'succeeded',
-        provider: 'zai',
-        model: 'glm-4.7',
-        attempt: 1,
-        started_at: '2026-12-30T10:00:00Z',
-        finished_at: '2026-12-30T10:02:00Z',
-        summary: long,
-        review: { decision: 'changes_requested', findings: { critical: 1, medium: 2 } },
-      },
-    ],
-  };
-  const root = withFakeDoc(() =>
-    renderDetailView(
-      { detail: { loading: false, error: null, data: item }, route: { repo: item.repo, number: item.number } },
-      { navigate() {}, openItem() {}, moveItem() {}, acceptHistory() {}, retryItem() {}, stopItem() {} },
-    ),
-  );
-  const details = collectNodes(root).filter((n) => n.tagName === 'details');
-  assert.equal(details.length, 2);
-  assert.equal(details.every((d) => !('open' in d.attrs)), true, 'All details must be closed by default');
-  const txt = nodeText(root);
-  assert.match(txt, /Ver detalhes técnicos/);
-  assert.match(txt, /Ajustes pedidos/);
-  assert.match(txt, /1 crítico · 2 médios/);
-  assert.match(txt, /O Engineer devolveu uma árvore sem alterações\./);
-  assert.match(txt, /especificação ficou vaga/);
-  // Heavy step timeline must not be rendered while closed.
-  assert.equal(collectNodes(root).some((n) => n.className === 'run-details-meta'), false);
-});
-
-test('stageStepper and detail view handle failed Reviewer in staging, failed Reviewer in review, and block without run', () => {
-  const noop = { navigate() {}, openItem() {}, moveItem() {}, acceptHistory() {}, retryItem() {}, stopItem() {} };
-
-  // 1. Failed Reviewer + item already in staging (merged): warning on Code review, normal now on Homologação, neutral notice, no retry/panel
-  const mergedItem = {
-    repo: 'octo-org/example',
-    number: 501,
-    title: 'Feature já mergeada',
-    stage: 'staging',
-    blocked: false,
-    allowed_moves: [],
-    run: { id: 'r-rev', role: 'reviewer', state: 'failed', attempt: 1, error: 'A execução excedeu a reserva de tokens.' },
-    runs: [{ id: 'r-rev', role: 'reviewer', state: 'failed', attempt: 1, error: 'A execução excedeu a reserva de tokens.' }],
-  };
-  const mergedStepper = withFakeDoc(() => stageStepper(mergedItem));
-  const mergedSteps = collectNodes(mergedStepper).filter((n) => n.attrs && n.attrs.role === 'listitem');
-  const findStep = (steps, label) => steps.find((s) => (s.attrs['aria-label'] || '').startsWith(`${label}:`));
-  assert.equal(findStep(mergedSteps, 'Code review').className, 'step step-warn');
-  assert.match(findStep(mergedSteps, 'Code review').attrs['aria-label'], /falha na última execução/);
-  assert.equal(findStep(mergedSteps, 'Homologação').className, 'step step-now');
-  assert.match(findStep(mergedSteps, 'Homologação').attrs['aria-label'], /em andamento/);
-
-  const mergedDetail = withFakeDoc(() =>
-    renderDetailView({ detail: { loading: false, error: null, data: mergedItem }, route: { repo: mergedItem.repo, number: mergedItem.number } }, noop),
-  );
-  const mergedText = nodeText(mergedDetail);
-  assert.match(mergedText, /A última revisão não foi concluída\. O PR já foi aprovado e mergeado\./);
-  assert.equal(mergedText.includes('Execução do Reviewer falhou'), false);
-  assert.equal(collectNodes(mergedDetail).some((n) => n.tagName === 'button' && nodeText(n).includes('Tentar novamente')), false);
-
-  // 2. Failed Reviewer + item still in review: red mark on Code review, problem panel shown
-  const reviewItem = { ...mergedItem, number: 502, stage: 'review' };
-  const reviewStepper = withFakeDoc(() => stageStepper(reviewItem));
-  const reviewSteps = collectNodes(reviewStepper).filter((n) => n.attrs && n.attrs.role === 'listitem');
-  assert.equal(findStep(reviewSteps, 'Code review').className, 'step step-bad');
-  assert.match(findStep(reviewSteps, 'Code review').attrs['aria-label'], /com falha/);
-  const reviewDetail = withFakeDoc(() =>
-    renderDetailView({ detail: { loading: false, error: null, data: reviewItem }, route: { repo: reviewItem.repo, number: reviewItem.number } }, noop),
-  );
-  assert.match(nodeText(reviewDetail), /Execução do Reviewer falhou/);
-
-  // 3. Block without a run: red mark stays on the current stage
-  const blockedNoRun = {
-    repo: 'octo-org/example',
-    number: 503,
-    title: 'Bloqueio manual',
-    stage: 'in-progress',
-    blocked: true,
-    blocked_reason: 'O dono precisa aprovar o conteúdo atual da issue.',
-    allowed_moves: [],
-    runs: [],
-  };
-  const blockedStepper = withFakeDoc(() => stageStepper(blockedNoRun));
-  const blockedSteps = collectNodes(blockedStepper).filter((n) => n.attrs && n.attrs.role === 'listitem');
-  assert.equal(findStep(blockedSteps, 'Em desenvolvimento').className, 'step step-bad');
 });
 
 test('guidanceForProblem gives token limit advice even when the trace contains a failed command', () => {
@@ -662,93 +492,6 @@ test('guidanceForProblem gives token limit advice even when the trace contains a
     trace: traceWithFailedCmd,
   });
   assert.match(cmdAdvice, /um comando falhou/i);
-});
-
-test('stageStepper includes done and staging shows neutral waiting notice when deploy is unconfigured', () => {
-  const noop = { navigate() {}, openItem() {}, moveItem() {}, acceptHistory() {}, retryItem() {}, stopItem() {} };
-  const findStep = (steps, label) => steps.find((s) => (s.attrs['aria-label'] || '').startsWith(`${label}:`));
-
-  // Stepper always includes Homologação and Concluído.
-  const doneStepper = withFakeDoc(() => stageStepper({ repo: 'octo-org/example', number: 601, stage: 'done', blocked: false, runs: [] }));
-  const doneSteps = collectNodes(doneStepper).filter((n) => n.attrs && n.attrs.role === 'listitem');
-  assert.ok(findStep(doneSteps, 'Homologação'));
-  assert.equal(findStep(doneSteps, 'Concluído').className, 'step step-done');
-
-  const projects = [
-    { repo: 'octo-org/example', deploy_configured: true },
-    { repo: 'octo-org/billing-api', deploy_configured: false },
-  ];
-  const unconfItem = {
-    repo: 'octo-org/billing-api',
-    number: 602,
-    title: 'Novo webhook',
-    stage: 'staging',
-    blocked: false,
-    allowed_moves: [],
-    runs: [],
-  };
-  const confItem = { ...unconfItem, repo: 'octo-org/example', number: 603 };
-
-  assert.equal(isStagingUnconfigured(unconfItem, projects), true);
-  assert.equal(isStagingUnconfigured(confItem, projects), false);
-  assert.equal(isStagingUnconfigured({ ...unconfItem, stage: 'review' }, projects), false);
-
-  const detailUnconf = withFakeDoc(() =>
-    renderDetailView({ detail: { loading: false, error: null, data: unconfItem }, projects: { data: { projects } }, route: { repo: unconfItem.repo, number: unconfItem.number } }, noop),
-  );
-  assert.match(nodeText(detailUnconf), /ainda não tem ambiente de homologação configurado, e nada será publicado\./);
-  assert.equal(collectNodes(detailUnconf).some((n) => n.className.includes('problem-panel')), false);
-
-  const detailConf = withFakeDoc(() =>
-    renderDetailView({ detail: { loading: false, error: null, data: confItem }, projects: { data: { projects } }, route: { repo: confItem.repo, number: confItem.number } }, noop),
-  );
-  assert.equal(nodeText(detailConf).includes('ainda não tem ambiente de homologação configurado'), false);
-});
-
-test('seven-step stepper order and failed Reviewer in pull-request vs staging', () => {
-  const noop = { navigate() {}, openItem() {}, moveItem() {}, acceptHistory() {}, retryItem() {}, stopItem() {} };
-  const findStep = (steps, label) => steps.find((s) => (s.attrs['aria-label'] || '').startsWith(`${label}:`));
-
-  const prItem = {
-    repo: 'octo-org/billing-api',
-    number: 53,
-    title: 'PR aguardando merge',
-    stage: 'pull-request',
-    blocked: false,
-    allowed_moves: [],
-    run: { id: 'r-rev-pr', role: 'reviewer', state: 'failed', attempt: 1, error: 'A execução falhou no Hermes.' },
-    runs: [{ id: 'r-rev-pr', role: 'reviewer', state: 'failed', attempt: 1, error: 'A execução falhou no Hermes.' }],
-  };
-  const prStepper = withFakeDoc(() => stageStepper(prItem));
-  const prSteps = collectNodes(prStepper).filter((n) => n.attrs && n.attrs.role === 'listitem');
-  const labels = prSteps.map((s) => s.attrs['aria-label'].split(':')[0]);
-  assert.deepEqual(labels, [
-    'Refinamento',
-    'Pronto',
-    'Em desenvolvimento',
-    'Code review',
-    'Pull request',
-    'Homologação',
-    'Concluído',
-  ]);
-  assert.equal(findStep(prSteps, 'Code review').className, 'step step-warn');
-  assert.equal(findStep(prSteps, 'Pull request').className, 'step step-now');
-
-  const prDetail = withFakeDoc(() =>
-    renderDetailView({ detail: { loading: false, error: null, data: prItem }, route: { repo: prItem.repo, number: prItem.number } }, noop),
-  );
-  const prText = nodeText(prDetail);
-  assert.match(prText, /A última revisão não foi concluída, mas o item já avançou para Pull request\./);
-  assert.equal(/mergeado/i.test(prText), false, 'pull-request notice must not claim the PR was merged');
-  assert.equal(prText.includes('Execução do Reviewer falhou'), false);
-  assert.equal(collectNodes(prDetail).some((n) => n.tagName === 'button' && nodeText(n).includes('Tentar novamente')), false);
-
-  const stagingItem = { ...prItem, number: 54, stage: 'staging' };
-  const stagingDetail = withFakeDoc(() =>
-    renderDetailView({ detail: { loading: false, error: null, data: stagingItem }, route: { repo: stagingItem.repo, number: stagingItem.number } }, noop),
-  );
-  assert.match(nodeText(stagingDetail), /A última revisão não foi concluída\. O PR já foi aprovado e mergeado\./);
-  assert.match(nodeText(stagingDetail), /1 evento|0 eventos/);
 });
 
 test('notifyMeta renders off, on, and failing states in pt-BR', () => {
@@ -792,24 +535,6 @@ test('workStatusMeta distinguishes running, waiting, blocked, and closed without
   assert.equal(workStatusMeta({ repo: 'octo-org/example', stage: 'done', closed: { outcome: 'cancelled', at: since } }, projects).state, 'closed');
 });
 
-function makeDetailState(item, extra = {}) {
-  return {
-    detail: { loading: false, error: null, data: item },
-    route: { repo: item.repo, number: item.number },
-    projects: { data: null },
-    clis: extra.clis,
-    detailUi: {
-      expandedRuns: new Set(),
-      expandedSteps: new Set(),
-      runFilters: {},
-      diagnosticsOpen: new Set(),
-      selectedPart: null,
-      messageDraft: null,
-      ...(extra.detailUi || {}),
-    },
-  };
-}
-
 const planAgent = (cli, provider, model) => ({ cli, provider, model });
 const basePart = (id, title, extra = {}) => ({
   id,
@@ -831,7 +556,7 @@ const basePart = (id, title, extra = {}) => ({
   ...extra,
 });
 
-test('plan graph lays parts in dependency levels and states differ by text and icon', () => {
+test('plan graph lays parts in dependency levels and each state has its own icon', () => {
   const parts = [
     basePart('api', 'Criar a API'),
     basePart('schema', 'Criar o esquema'),
@@ -846,34 +571,48 @@ test('plan graph lays parts in dependency levels and states differ by text and i
   ]);
   assert.deepEqual(orderPlanParts(parts).map((p) => p.id), ['api', 'schema', 'textos', 'front', 'testes']);
   assert.equal(sumPartBudgets(parts), 50000);
-  const iconNames = Object.values(PART_STATE_META).map((m) => m.icon);
+  const iconNames = Object.values(PART_STATE_ICONS);
   assert.equal(new Set(iconNames).size, iconNames.length, 'every part state has its own icon');
-  assert.equal(PART_STATE_META.waiting.label, 'Aguardando');
-  assert.equal(PART_STATE_META.failed.label, 'Falhou');
   assert.equal(waitReasonLabel('no_room'), 'Sem memória livre no servidor agora');
   assert.equal(waitReasonLabel('429'), 'Limite de uso do provedor; tenta de novo depois');
   assert.equal(waitReasonLabel('outro motivo'), 'outro motivo');
 
-  const item = { repo: 'octo-org/example', number: 1, title: 'Item', stage: 'in-progress', allowed_moves: [], plan: { parts } };
-  const view = withFakeDoc(() =>
-    renderDetailView(makeDetailState(item, { clis: { data: { enabled: true } } }), { navigate() {}, selectPart() {} }),
-  );
-  const all = collectNodes(view);
-  assert.equal(all.filter((n) => n.className.split(' ').includes('part-node')).length, 5);
-  assert.equal(all.filter((n) => n.className === 'plan-level').length, 2);
-  const text = nodeText(view);
-  for (const expected of ['Criar a API', 'Aguardando', 'Codex · openai / gpt-6.2-sol', 'Agente da ordem configurada', 'Em execução', 'Na fila: Sem memória livre no servidor agora', 'Aguarda: Criar a API, Criar o esquema']) {
-    assert.equal(text.includes(expected), true, `missing ${expected}`);
-  }
-  const firstNode = all.find((n) => n.dataset && n.dataset.partId === 'api');
-  assert.equal(firstNode.attrs['aria-pressed'], 'true');
-  const chip = all.find((n) => n.className && n.className.includes('part-state-chip'));
-  assert.equal(chip.children.some((c) => c.tagName === 'svg'), true, 'state chip shows an icon');
   assert.equal(agentLabel(parts[2].agent), 'Agente da ordem configurada');
-  assert.deepEqual(partWaitLines(parts[4], item, item.plan), [
+  assert.deepEqual(partWaitLines(parts[4], {}, parts), [
     'Aguarda: Criar a API, Criar o esquema',
     'Na fila: Sem memória livre no servidor agora',
   ]);
+  // A cycle never comes from the factory, and it must not hang the page if it does.
+  const loop = [basePart('a', 'A', { depends_on: ['b'] }), basePart('b', 'B', { depends_on: ['a'] })];
+  assert.deepEqual(orderPlanParts(loop).map((p) => p.id).sort(), ['a', 'b']);
+});
+
+test('the isometric floor keeps the prototype numbers and never puts two stations on one cell', () => {
+  const station = (id, level, dependsOn = []) => ({ id, level, dependsOn });
+  const at = (layout) => Object.fromEntries(layout.placed.map((p) => [p.station.id, [p.cx, p.cy]]));
+
+  const diamond = computeLayout([station('1', 0), station('2', 1, ['1']), station('3', 1, ['1']), station('4', 2, ['2', '3'])]);
+  assert.deepEqual(at(diamond), { 1: [300, 96], 2: [162, 174], 3: [438, 174], 4: [300, 252] });
+
+  // One more level continues on the axis of the floor: 138 px to a side and 78 px down.
+  const five = at(computeLayout([station('1', 0), station('2', 1), station('3', 1), station('4', 2), station('qa', 3)]));
+  assert.deepEqual([five.qa[0] - five[4][0], five.qa[1] - five[4][1]], [138, 78]);
+
+  for (const perLevel of [[1], [1, 1], [1, 2], [3, 1], [4, 4, 4, 4, 4, 1], [20, 2]]) {
+    const stations = perLevel.flatMap((n, level) => Array.from({ length: n }, (_, i) => station(`${level}-${i}`, level)));
+    const layout = computeLayout(stations);
+    assert.equal(layout.placed.length, stations.length);
+    assert.equal(new Set(layout.placed.map((p) => `${p.cx},${p.cy}`)).size, stations.length, `stations overlap in ${perLevel}`);
+    for (const { cx, cy } of layout.placed) {
+      assert.ok(cx - 78 >= layout.x && cx + 78 <= layout.x + layout.width, `station outside in ${perLevel}`);
+      assert.ok(cy - 104 >= layout.y && cy + 60 <= layout.y + layout.height, `station outside in ${perLevel}`);
+    }
+    for (const a of layout.placed) {
+      for (const c of layout.placed) {
+        if (c.station.level > a.station.level) assert.ok(c.cy > a.cy, 'a later level is always further down');
+      }
+    }
+  }
 });
 
 test('failure mapping of the token and memory limits, and when the owner has to merge', () => {

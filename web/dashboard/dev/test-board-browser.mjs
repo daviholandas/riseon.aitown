@@ -374,16 +374,23 @@ test('3. Sidebar filters update N DE M TASKS, preserve focus, and survive SSE', 
   await closeSidebarIfOpen();
 });
 
+async function approveFromTask() {
+  await browser.waitFor(`document.querySelector('[data-focus-key="task-move"]')`);
+  await browser.evalJs(`document.querySelector('[data-focus-key="task-move"]').click()`);
+  await browser.waitFor(`document.querySelector('.ta-dialog [data-move-target="ready"]')`);
+  await browser.evalJs(`document.querySelector('.ta-dialog [data-move-target="ready"]').click()`);
+  // A task that waits for approval shows its text before it moves.
+  await browser.waitFor(`document.querySelector('.ta-approve-preview')`);
+  await browser.evalJs(`document.querySelector('.ta-dialog-foot .af-btn-forge').click()`);
+}
+
 test('4. Move with confirmation from task page and 409 recovery', async () => {
   await setScenario('default');
   await openBoard();
   await selectStage('refining');
   await browser.waitFor(`document.querySelector('.board-card[data-number="101"] .board-card-title')`);
   await browser.evalJs(`document.querySelector('.board-card[data-number="101"] .board-card-title').click()`);
-  await browser.waitFor(`document.querySelector('.action-bar')`);
-  await browser.evalJs(`Array.from(document.querySelectorAll('.action-bar button')).find((b) => b.textContent.includes('Pronto')).click()`);
-  await browser.waitFor(`document.querySelector('#confirm-title')`);
-  await browser.evalJs(`document.querySelector('.modal-actions .btn-primary').click()`);
+  await approveFromTask();
   await browser.waitFor(`document.querySelector('.toast-good')`);
 
   await openBoard();
@@ -396,10 +403,7 @@ test('4. Move with confirmation from task page and 409 recovery', async () => {
   await selectStage('refining');
   await browser.waitFor(`document.querySelector('.board-card[data-number="101"] .board-card-title')`);
   await browser.evalJs(`document.querySelector('.board-card[data-number="101"] .board-card-title').click()`);
-  await browser.waitFor(`document.querySelector('.action-bar')`);
-  await browser.evalJs(`Array.from(document.querySelectorAll('.action-bar button')).find((b) => b.textContent.includes('Pronto')).click()`);
-  await browser.waitFor(`document.querySelector('#confirm-title')`);
-  await browser.evalJs(`document.querySelector('.modal-actions .btn-primary').click()`);
+  await approveFromTask();
   await browser.waitFor(`document.querySelector('.toast-error')?.textContent.includes('já mudou de etapa')`);
   const toastText = await browser.evalJs(`document.querySelector('.toast-error').textContent`);
   assert.equal(toastText.includes('409'), false, 'Toast message must not expose raw HTTP 409 jargon');

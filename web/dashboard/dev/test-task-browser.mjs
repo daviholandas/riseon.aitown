@@ -170,9 +170,7 @@ test('1. Header, proof and 4-part floor (601): controls, live elapsed, mini-log,
   assert.deepEqual(await smallTargets('[data-focus-key="task-stop"], [data-focus-key="task-move"], .cvp-box-link, .part-row-btn, .task-meta-link'), []);
 
   // Live elapsed timer ticks
-  await new Promise((r) => setTimeout(r, 1150));
-  const liveText2 = await browser.evalJs(`document.querySelector('.task-header-status [data-live-elapsed]')?.textContent.trim()`);
-  assert.notEqual(liveText2, info.liveText1, 'live elapsed clock must advance');
+  await browser.waitFor(`document.querySelector('.task-header-status [data-live-elapsed]')?.textContent.trim() !== ${JSON.stringify(info.liveText1)}`, 5000);
 
   // Selecting via SVG click updates selected card & keeps aria-pressed in sync
   await browser.evalJs(`document.querySelector('.iso-station[data-iso="schema"]').dispatchEvent(new MouseEvent('click', { bubbles: true }))`);
@@ -434,6 +432,66 @@ test('5. Conflict proof (CONFLITO ATIVO), queued stop button, removed issue, pen
   assert.match(extra.flags, /Falha ao fechar PR\./);
   assert.match(extra.flags, /Devolvida para Refinamento/);
   await browser.evalJs(`delete window.__factoryState.pendingItems['octo-org/example#602']`);
+});
+
+// Shows the page of task 602 with other data, as if the factory had sent it.
+async function showTask(patch, projects) {
+  await browser.evalJs(`(() => {
+    const st = window.__factoryState;
+    const p = ${JSON.stringify({ blocked: false, blocked_reason: '', owner_action: null, plan: null, reviews: [], pr: null, ...patch })};
+    st.detail.data = { ...st.detail.data, ...p, run: p.run ?? (p.runs ? p.runs.at(-1) : null), runs: p.runs ?? [] };
+    const projects = ${JSON.stringify(projects ?? null)};
+    if (projects) st.projects.data = { ...st.projects.data, projects };
+    document.querySelector('.part-row-btn[aria-pressed="false"]').click();
+  })()`);
+  await new Promise((r) => setTimeout(r, 120));
+  return browser.evalJs(`({
+    text: document.querySelector('#main-content').innerText,
+    buttons: Array.from(document.querySelectorAll('#main-content button')).map((b) => b.innerText.trim()),
+    claim: document.querySelector('.cvp-box-claim').innerText,
+    stage: document.querySelector('.task-header-stage-line').innerText,
+    retry: Boolean(document.querySelector('[data-focus-key="problem-retry"]')),
+    stop: Boolean(document.querySelector('[data-focus-key="task-stop"]')),
+  })`);
+}
+
+test('5b. The latest run decides what can be done, and an old failure does not ask for a retry', async () => {
+  await setScenario('task');
+  await openTask('#item/octo-org/example/602');
+  await waitForTask(602);
+  const run = (id, state, extra = {}) => ({ id, role: 'engineer', attempt: 1, state, summary: `resumo ${id}`, ...extra });
+
+  const stopped = await showTask({ stage: 'in-progress', runs: [run('a', 'failed'), run('b', 'stopped')] });
+  assert.match(stopped.claim, /resumo b/);
+  assert.equal(stopped.stop, false);
+  assert.equal(stopped.retry, true, 'a stopped run can be tried again');
+
+  const queued = await showTask({ stage: 'in-progress', runs: [run('a', 'failed'), run('b', 'queued')] });
+  assert.equal(queued.stop, true);
+  assert.equal(queued.retry, false);
+
+  const removed = await showTask({ stage: 'in-progress', removed: true, runs: [run('a', 'stopped')] });
+  assert.equal(removed.stop, false);
+  assert.equal(removed.retry, false);
+
+  const review = { removed: false, runs: [run('r', 'failed', { role: 'reviewer', error: 'A execução falhou no Hermes.' })] };
+  const inReview = await showTask({ ...review, stage: 'review' });
+  assert.match(inReview.text, /Execução do Reviewer falhou/);
+  assert.equal(inReview.retry, true);
+  const inPr = await showTask({ ...review, stage: 'pull-request' });
+  assert.match(inPr.stage, /PULL REQUEST/);
+  assert.match(inPr.text, /A última revisão não foi concluída, mas o item já avançou para Pull request\./);
+  assert.equal(inPr.retry, false);
+  assert.doesNotMatch(inPr.text, /Execução do Reviewer falhou/);
+  const inStaging = await showTask({ ...review, stage: 'staging' });
+  assert.match(inStaging.text, /A última revisão não foi concluída\. O PR já foi aprovado e mergeado\./);
+  assert.equal(inStaging.retry, false);
+
+  const staging = { stage: 'staging', runs: [] };
+  const without = await showTask(staging, [{ repo: 'octo-org/example', deploy_configured: false }]);
+  assert.match(without.text, /ainda não tem ambiente de homologação configurado, e nada será publicado\./);
+  const withDeploy = await showTask(staging, [{ repo: 'octo-org/example', deploy_configured: true }]);
+  assert.doesNotMatch(withDeploy.text, /ainda não tem ambiente de homologação configurado/);
 });
 
 test('6. Reduced motion stops CSS animations and removes animateMotion; responsive widths, themes, and CSP', async () => {

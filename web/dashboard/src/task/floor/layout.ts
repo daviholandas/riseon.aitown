@@ -138,7 +138,7 @@ export function computeLayout(stations: Station[]): Layout {
     y: Math.floor(y0),
     width: Math.ceil(x1 - x0),
     height: Math.ceil(y1 - y0),
-    wide: x1 - x0 > 760,
+    wide: long,
     diamond: false,
     deckPoints: text([top, right, bottom, left]),
     deckLeft: text([left, bottom, lower(bottom), lower(left)]),

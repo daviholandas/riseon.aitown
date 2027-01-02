@@ -43,6 +43,8 @@ export const taskActions = {
   'taskActions.problemTestPassed': 'passou',
   'taskActions.problemTestFailed': 'não passou',
   'taskActions.problemFields': 'Problemas encontrados ({count})',
+  'taskActions.stoppedChip': 'Execução parada',
+  'taskActions.stoppedText': 'A última execução foi parada antes de terminar. Tente novamente ou use Mover para devolver a task.',
   'taskActions.problemRetry': 'Tentar novamente',
   'taskActions.problemOpenFailing': 'Abrir passo que falhou',
   'taskActions.problemOpenDetails': 'Ver detalhes técnicos',
