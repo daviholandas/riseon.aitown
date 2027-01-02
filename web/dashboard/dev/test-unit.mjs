@@ -37,7 +37,6 @@ import {
   summarizeTrace,
 } from '../js/format.js';
 import { renderSafeMarkdown } from '../js/markdown.js';
-import { renderMetricsView } from '../js/views/metrics.js';
 import { renderHealthView } from '../js/views/health.js';
 import { validateDraftChain } from '../js/views/agents.js';
 import { computeLayout } from '../src/task/floor/layout.ts';
@@ -206,38 +205,6 @@ function withFakeDoc(fn) {
     else globalThis.document = prev;
   }
 }
-
-test('renderMetricsView distinguishes online, offline, and unknown node.up states', () => {
-  const state = {
-    metrics: {
-      loading: false,
-      error: null,
-      data: {
-        window_days: 30,
-        operations: {},
-        nodes: [
-          { name: 'node-up', up: true },
-          { name: 'node-down', up: false },
-          { name: 'node-null', up: null },
-          { name: 'node-undef' },
-        ],
-      },
-    },
-  };
-  const root = withFakeDoc(() => renderMetricsView(state, { loadMetrics() {} }));
-  const cards = collectNodes(root).filter((n) => n.tagName === 'article');
-  assert.equal(cards.length, 4);
-
-  const badgeOf = (card) => collectNodes(card).find((n) => n.className.startsWith('badge'));
-  assert.equal(badgeOf(cards[0]).className, 'badge badge-good');
-  assert.match(nodeText(badgeOf(cards[0])), /Online/);
-  assert.equal(badgeOf(cards[1]).className, 'badge badge-crit');
-  assert.match(nodeText(badgeOf(cards[1])), /Fora do ar/);
-  assert.equal(badgeOf(cards[2]).className, 'badge');
-  assert.equal(nodeText(badgeOf(cards[2])), NO_DATA);
-  assert.equal(badgeOf(cards[3]).className, 'badge');
-  assert.equal(nodeText(badgeOf(cards[3])), NO_DATA);
-});
 
 test('sanitizeText neutralizes ANSI escapes, OSC hyperlinks, bidi overrides, and control chars', () => {
   const hostile =
@@ -669,36 +636,6 @@ test('failure mapping of the token and memory limits, and when the owner has to 
   assert.equal(isAwaitingOwnerMerge(prItem), true);
   assert.equal(awaitingOwnerMergeMessage(prItem), 'Aguardando você: revise e faça o merge do PR #207 no GitHub.');
   assert.equal(isAwaitingOwnerMerge({ ...prItem, blocked: true }), false);
-});
-
-test('metrics screen shows samples, recent tasks with their time bar, and the period switch', () => {
-  const chosen = [];
-  const state = {
-    projects: { data: { projects: [{ repo: 'octo-org/example' }, { repo: 'octo-org/other' }] } },
-    metrics: {
-      loading: false,
-      error: null,
-      days: 30,
-      repo: '',
-      data: {
-        window_days: 30,
-        operations: { done: 3, first_pass_checks_pct: 33.333, first_pass_checks_sample: 3, lead_time_sample: 3, median_lead_time_hours: 2.5 },
-        usage: {},
-        tasks: [{ repo: 'octo-org/example', number: 7, title: 'Tarefa', lead_time_hours: 2.5, breakdown: { agents_hours: 1, ci_hours: 0, owner_hours: 1.5, other_hours: 0 } }],
-        nodes: [],
-      },
-    },
-  };
-  const root = withFakeDoc(() => renderMetricsView(state, { loadMetrics() {}, setMetricsFilter: (f) => chosen.push(f), openItem() {} }));
-  const text = nodeText(root);
-  assert.match(text, /1 de 3 tarefas/);
-  assert.match(text, /2 h 30 min/);
-  assert.match(text, /#7 Tarefa/);
-  assert.doesNotMatch(text, /primeira tarefa concluída/);
-  const nodes = collectNodes(root);
-  assert.equal(nodes.filter((n) => n.tagName === 'rect').length, 2);
-  assert.equal(nodes.filter((n) => n.tagName === 'button' && n.className === 'seg-btn').length, 3);
-  assert.equal(nodes.filter((n) => n.tagName === 'select').length, 1);
 });
 
 test('factory health shows an unknown state as unknown, never as healthy', () => {

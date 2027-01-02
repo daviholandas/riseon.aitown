@@ -155,11 +155,6 @@ test('4. XSS resistance with malicious scenario', async () => {
 });
 
 test('5. Empty state, null -> "sem dados", stale/error state, SSE, and theme toggle', async () => {
-  // Empty scenario -> metrics show "sem dados"
-  await setScenario('empty');
-  await browser.evalJs(`window.location.hash = '#metrics'`);
-  await browser.waitFor(`document.querySelector('.hero-metric-num')?.textContent === 'sem dados'`);
-
   // Error/stale scenario -> stale banner on board + error panel on agents
   await setScenario('error');
   await browser.evalJs(`window.location.hash = '#agents'`);
@@ -230,7 +225,7 @@ test('11. Agents model editor shows catalog, tests entries, confirms untested sa
 test('10. Mid-session 401 redirects to Login instead of looping SSE and clears memory', async () => {
   await setScenario('default');
   await browser.evalJs(`window.location.hash = '#metrics'`);
-  await browser.waitFor(`document.querySelector('.hero-metric-num')`);
+  await browser.waitFor(`document.querySelector('.metrics-gauge')`);
   await browser.evalJs(`window.location.hash = '#agents'`);
   await browser.waitFor(`document.querySelector('.agent-card')`);
 

@@ -255,6 +255,7 @@ export async function refreshModelsCatalog() {
 
 export async function loadMetrics(silent = false) {
   const seq = ++reqSeq.metrics;
+  const appliedFilter = { days: state.metrics.days, repo: state.metrics.repo };
   if (!silent) {
     state.metrics.loading = true;
     state.metrics.error = null;
@@ -264,6 +265,7 @@ export async function loadMetrics(silent = false) {
     const data = await api.getMetrics(state.metrics);
     if (seq !== reqSeq.metrics) return;
     state.metrics.data = data;
+    state.metrics.appliedFilter = appliedFilter;
     state.metrics.error = null;
   } catch (err) {
     if (seq !== reqSeq.metrics) return;

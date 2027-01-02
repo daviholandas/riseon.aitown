@@ -1577,6 +1577,7 @@ export function createMockServer({ scenario = 'default', autoAuth = false } = {}
 
   return {
     server,
+    getState() { return db; },
     close() {
       clearInterval(keepaliveTimer);
       for (const client of sseClients) client.end();
