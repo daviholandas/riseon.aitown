@@ -38,7 +38,7 @@ const ORCH_VIEWS = [
 
 const VIEWS = [
   { name: 'overview', hash: '#overview', ready: `document.querySelector('#owner-turn-heading')` },
-  { name: 'board', hash: '#board', ready: `document.querySelectorAll('.kanban-col').length === 8` },
+  { name: 'board', hash: '#board', ready: `document.querySelectorAll('.board-stage-pill').length === 8` },
   { name: 'detail', hash: '#item/octo-org/example/102', ready: `document.querySelector('#vs-heading')` },
   { name: 'agents', hash: '#agents', ready: `document.querySelector('.agent-card')` },
   { name: 'metrics', hash: '#metrics', ready: `document.querySelector('.hero-metric-num')` },
@@ -144,20 +144,24 @@ async function main() {
         // 3. board with pending card (#101 delayed move)
         await setScenario(baseUrl, 'default');
         await browser.evalJs(`window.location.hash = '#board'`);
-        await browser.waitFor(`document.querySelector('.kanban-col[data-stage="refining"] .kanban-card[data-number="101"]')`);
+        await browser.waitFor(`document.querySelector('[data-stage="refining"]')`);
+        await browser.evalJs(`document.querySelector('[data-stage="refining"]').click()`);
+        await browser.waitFor(`document.querySelector('.board-card[data-number="101"]')`);
         await new Promise((r) => setTimeout(r, 350));
         await fetch(`${baseUrl}/__dev/action-control`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ delayMs: 1200 }),
         });
-        await browser.evalJs(`document.querySelector('.kanban-card[data-number="101"]').scrollIntoView({ block: 'center', inline: 'center' })`);
-        await browser.evalJs(`document.querySelector('.kanban-card[data-number="101"] button[aria-label*="Mover"]').click()`);
-        await browser.waitFor(`document.querySelector('.move-option-btn')`);
-        await browser.evalJs(`Array.from(document.querySelectorAll('.move-option-btn')).find((b) => b.textContent.includes('Pronto')).click()`);
+        await browser.evalJs(`
+          const card = document.querySelector('.board-card[data-number="101"]');
+          const target = document.querySelector('[data-stage="ready"]');
+          card.dispatchEvent(new DragEvent('dragstart', { bubbles: true, cancelable: true, dataTransfer: new DataTransfer() }));
+          target.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: new DataTransfer() }));
+        `);
         await browser.waitFor(`document.querySelector('#confirm-title')`);
         await browser.evalJs(`document.querySelector('.modal-actions .btn-primary').click()`);
-        await browser.waitFor(`document.querySelector('.kanban-card[data-number="101"].is-pending')`, 1000);
+        await browser.waitFor(`document.querySelector('.board-card[data-number="101"].is-pending')`, 1000);
         await new Promise((r) => setTimeout(r, 150));
         await browser.screenshot(path.join(OUT_DIR, `board-pending-${vp.name}-dark.png`), true);
         await fetch(`${baseUrl}/__dev/action-control`, {
@@ -165,7 +169,7 @@ async function main() {
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ reset: true }),
         });
-        await browser.waitFor(`!document.querySelector('.kanban-card.is-pending')`, 4000);
+        await browser.waitFor(`!document.querySelector('.board-card.is-pending')`, 4000);
       }
       console.log(`Captured screenshots in ${OUT_DIR}`);
       return;
