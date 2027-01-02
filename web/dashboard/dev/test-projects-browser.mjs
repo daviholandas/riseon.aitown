@@ -141,7 +141,7 @@ test('4b. Paused project shows "Projeto pausado" on board card and item detail',
 
   // Open item detail and check paused notice
   await browser.evalJs(`document.querySelector('.board-card[data-repo="octo-org/example"] .board-card-title').click()`);
-  await browser.waitFor(`document.querySelector('#main-content .inline-note-warn')`);
+  await browser.waitFor(`document.querySelector('#main-content .owner-note-alert')`);
   const detailText = await browser.evalJs(`document.querySelector('#main-content').innerText`);
   assert.match(detailText, /Projeto pausado/);
 

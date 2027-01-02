@@ -208,6 +208,7 @@ test('team: approval summary, change mode and agents, change part agent, and ref
   await browser.evalJs(`document.querySelector('[data-focus-key="division-save"]').click()`);
   await browser.waitFor(`document.querySelector('.toast-good')?.textContent.includes('Divisão atualizada')`);
   await browser.waitFor(`!document.querySelector('[data-focus-key="division-save"]')`);
+  await browser.waitFor(`window.__factoryState.detail.data.division?.agents?.length === 1`);
   const savedDiv = await browser.evalJs(`window.__factoryState.detail.data.division`);
   assert.equal(savedDiv.mode, 'divide');
   assert.equal(savedDiv.agents.length, 1);
@@ -225,7 +226,8 @@ test('team: approval summary, change mode and agents, change part agent, and ref
     sel.dispatchEvent(new Event('change', { bubbles: true }));
   })()`);
   await browser.waitFor(`Array.from(document.querySelectorAll('.toast-good')).some((el) => el.textContent.includes('Agente da parte atualizado'))`);
-  assert.equal(await browser.evalJs(`window.__factoryState.detail.data.plan.parts.find((p) => p.id === 'scheduler').agent.cli`), 'pi');
+  // The toast shows before the task is read again.
+  await browser.waitFor(`window.__factoryState.detail.data.plan.parts.find((p) => p.id === 'scheduler').agent?.cli === 'pi'`);
 
   await browser.evalJs(`(() => {
     const sel = document.querySelector('[data-focus-key="part-agent:scheduler"]');

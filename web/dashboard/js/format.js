@@ -887,12 +887,6 @@ export function itemKey(item) {
   return `${item.repo}#${item.number}`;
 }
 
-export function splitRepo(repo) {
-  const idx = String(repo || '').indexOf('/');
-  if (idx <= 0) return { owner: '', name: String(repo || '') };
-  return { owner: repo.slice(0, idx), name: repo.slice(idx + 1) };
-}
-
 export function needsMoveConfirmation(item, toStage) {
   if (toStage === 'ready' || toStage === 'in-progress' || toStage === 'refining') return true;
   if (item && item.sensitive) return true;
