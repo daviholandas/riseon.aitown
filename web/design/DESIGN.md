@@ -117,7 +117,7 @@
 6. **Projetos & Wizard de Preparação**:
    - Connected repository cards with readiness pills (`CI OK`, `Labels`, `Contrato V2`), live Pause/Resume toggle, and GitHub shortcut.
    - Embedded 5-step repository onboarding wizard (`Diagnóstico → Escolhas → Pull request → Conexão → Conectado`) with glowing cyan active step and diff preview summary.
-7. **Métricas & Saúde dos Nós** (100% parity with `web/dashboard/js/views/metrics.js`):
+7. **Métricas & Saúde dos Nós** (100% parity with `web/dashboard/src/metrics/`):
    - Period segmented filter (`7 / 30 / 90 dias`) + Project selector.
    - Hero Autonomy card with animated SVG radial gauge + sample context (`X de Y tarefas`).
    - Full 9-KPI telemetry grid (`Entregas concluídas`, `Testes de primeira`, `Tempo mediano de entrega`, `Esperando você`, `Intervenções do dono`, `Trocas de agente`, `Tempo de agentes`, `Execuções com falha`, `Deploys que falharam`) with strict null-safe `"sem dados"` display.

@@ -100,21 +100,21 @@ Reference: `acid-foundry-master-v2.html` (`01 Login`)
 - **Footer**: Exact text **`created by Davi Holanda`** (replaces the old `"gVisor SANDBOX · SESSÃO HTTPS · ZERO-TRUST"` footer).
 
 ### 3.2 Overview (`#overview` — Visão Geral / "Sua vez")
-Reference: `acid-foundry-master-v2.html` (`05 Visão`) & `web/dashboard/js/views/overview.js`
+Reference: `acid-foundry-master-v2.html` (`05 Visão`) & `web/dashboard/src/home/`
 - **Factory Pulse Hero**: Chamfered status banner with luminous molten left rail, urgent owner summary, and 3 mono KPI tiles (`SUA VEZ`, `EM FORJA`, `AUTONOMIA`).
 - **Priority Queue ("Sua vez" First)**: High-contrast owner action cards (`Aprovar feature`, `Desbloquear`, `Revisar PR de produção`, `accept_history`, etc.) with 1-tap actions and Claim-vs-Proof conflict indicators.
 - **Horizontal "Em produção na fábrica" Rail**: Swipeable cards showing 8-segment pipeline progress bar, completion %, and active agent badge.
 - **Squad Heartbeat**: 2×2 mobile / 4×1 desktop strip for `Lead`, `Engineer`, `Reviewer`, and `Housekeeper` live statuses.
 
 ### 3.3 Board (`#board` — Quadro Kanban, 8 Stages)
-Reference: `acid-foundry-master-v2.html` (`06 Quadro`) & `web/dashboard/js/views/board.js`
+Reference: `acid-foundry-master-v2.html` (`06 Quadro`) & `web/dashboard/src/board/`
 - **Mobile Stage Rail**: Horizontally scrollable stage pill bar (`01`–`08` with counts) switching columns on mobile; full multi-column Kanban on desktop.
 - **Filters**: Repo, Type (`Feature`, `Bug`, `Segurança`), Priority, and search.
 - **Cards**: Repo + `#number`, priority/type badges, Claim-vs-Proof chip, animated energy sweep on active dev runs, `Mover →` action with HTTP `409` conflict recovery modal/banner.
 - **Create Issue Modal**: Triggered from the elevated molten `+` FAB (`POST /api/v1/items`, parity with `create-modal.js`).
 
 ### 3.4 Item Detail & 2.5D Isometric Cyber-Factory Floor (`#item/{owner}/{repo}/{number}`)
-Reference: `acid-foundry-master-v2.html` (`03 Fábrica 2.5D`), `acid-foundry-isometric-factory.html`, `web/dashboard/js/views/detail.js`, `web/dashboard/js/views/orchestration.js`
+Reference: `acid-foundry-master-v2.html` (`03 Fábrica 2.5D`), `acid-foundry-isometric-factory.html`, `web/dashboard/src/task/`, `web/dashboard/src/task/floor/`
 - **Header**: Back navigation, repo `#number`, 8-step mini pipeline progress bar + %, and primary controls (`Parar`, `Mover`, `Fechar`, `Tentar novamente`).
 - **Claim vs. Verified Proof Split Card**: Side-by-side diagnostic comparing what the agent *claimed* vs. *verified GitHub reality* (checks, PR status, direct proof links).
 - **2.5D Isometric Cyber-Factory Floor (Orchestration Visualization)**:
@@ -130,7 +130,7 @@ Reference: `acid-foundry-master-v2.html` (`03 Fábrica 2.5D`), `acid-foundry-iso
 - **Sticky Bottom Owner Command Console**: Always thumb-accessible bar with mode tabs (`Orientar`, `Pausar e ajustar`, `Pedir ajuste`) posting to `POST /api/v1/items/{owner}/{repo}/{number}/messages` (and showing message delivery states from `GET .../messages`).
 
 ### 3.5 Agents, Roles & CLIs (`#agents`)
-Reference: `acid-foundry-master-v2.html` (`02 Agentes`), `web/dashboard/js/views/agents.js`, `web/dashboard/js/views/roles.js`
+Reference: `acid-foundry-master-v2.html` (`02 Agentes`), `web/dashboard/src/agents/`
 - **Host CLI Health Grid**: Must display all real project CLIs (`Codex`, `Claude Code`, `agy`, `pi`, plus `Hermes` where applicable) using their **official vector SVG logos** (`web/design/assets/cli-*.svg`), status badges, and one-tap copyable login command (**never** ask for raw tokens/credentials in the UI).
 - **Role Fallback Chain Cards** (`Lead`, `Engineer`, `Reviewer`, `Housekeeper`):
   - Ordered list: `Principal → Reserva 1 → Reserva 2 → Reserva 3` with official CLI SVG logos.
@@ -139,12 +139,12 @@ Reference: `acid-foundry-master-v2.html` (`02 Agentes`), `web/dashboard/js/views
   - Preserves model catalog & per-role model controls (`GET /api/v1/models`, `POST /api/v1/models/refresh`, `PUT/DELETE /api/v1/models/{role}`, `POST /api/v1/models/{role}/test`).
 
 ### 3.6 Projects & Prepare Wizard (`#projects`)
-Reference: `acid-foundry-master-v2.html` (`07 Projetos`), `web/dashboard/js/views/projects.js`, `web/dashboard/js/views/prepare.js`
+Reference: `acid-foundry-master-v2.html` (`07 Projetos`), `web/dashboard/src/projects/`, `web/dashboard/src/projects/prepare/`
 - **Connected Repositories**: Cards with readiness pills (`CI OK`, `Labels`, `Contrato V2`), Pause/Resume/Disconnect actions, label bootstrap, and GitHub links.
 - **5-Step Prepare Wizard**: `Diagnóstico → Escolhas → Pull request → Conexão → Conectado` with glowing cyan active step, diff preview, PR creation, refresh, retry, cancel, and connect endpoints (`/api/v1/preparations*`).
 
 ### 3.7 Metrics & Node Health (`#metrics`) — 100% Parity Required
-Reference: `acid-foundry-master-v2.html` (`04 Métricas`), `web/dashboard/js/views/metrics.js`, `web/dashboard/js/views/time-bar.js`, `web/dashboard/js/views/task-metrics.js`
+Reference: `acid-foundry-master-v2.html` (`04 Métricas`), `web/dashboard/src/metrics/`, `web/dashboard/src/task/sections/TaskMetrics.tsx`
 - **Filters**: Segmented period selector (`7 / 30 / 90 dias`) + Project selector.
 - **Strict Null-Safety Rule**: Every `null` numeric/date metric **MUST** render as `"sem dados"` — **never** coerce `null` to `0`.
 - **Hero Autonomy Card**: Animated SVG radial gauge (`stroke-dashoffset`) + sample context (`X de Y tarefas`).
@@ -164,7 +164,7 @@ Reference: `acid-foundry-master-v2.html` (`04 Métricas`), `web/dashboard/js/vie
 - **Máquinas (VPS)**: `Factory VPS` & `Handover VPS` cards with threshold-colored `Processador` (`cpu_pct`), `Memória` (`mem_pct`), and `Disco` (`disk_pct`) bars (`<70%` emerald, `70–84%` amber, `>=85%` crimson) plus `Último backup` (`last_backup_at`) and `Último teste de restauração` (`last_restore_test_at`).
 
 ### 3.8 Factory Health (`#health`)
-Reference: `web/dashboard/js/views/health.js`
+Reference: `web/dashboard/src/health/`
 - Preserve the existing Factory Health diagnostic view (`GET /api/v1/health/factory`, `POST /api/v1/health/factory/investigate`) styled with the Acid Foundry design tokens, including `default`, `empty`, `error`, and `malicious` scenario handling.
 
 ---
