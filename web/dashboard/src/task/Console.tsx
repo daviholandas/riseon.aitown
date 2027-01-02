@@ -220,7 +220,7 @@ export function Console({ task }: { task: TaskDetail }) {
             bump((n) => n + 1);
           }}
           onKeyDown={(event) => {
-            if (event.key === 'Enter' && !event.shiftKey) {
+            if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
               event.preventDefault();
               submit();
             }
