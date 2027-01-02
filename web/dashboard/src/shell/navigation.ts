@@ -26,7 +26,8 @@ export function dockItems(): NavItem[] {
   return DOCK_IDS.map((id) => NAV_ITEMS.find((item) => item.id === id)!);
 }
 
-// Any task page marks "Task" active.
+// Any task page marks "Task" active, and the archive is a part of the Board.
 export function activeView(view: View): View {
+  if (view === 'archive') return 'board';
   return view === 'detail' ? 'factory' : view;
 }

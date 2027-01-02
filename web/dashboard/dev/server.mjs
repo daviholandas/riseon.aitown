@@ -8,6 +8,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createScenarioState } from './fixtures.mjs';
+import { handleTaskRequest } from './server-task.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 // The build (`npm run build`), as the production image serves it.
@@ -80,7 +81,9 @@ export function createMockServer({ scenario = 'default', autoAuth = false } = {}
   keepaliveTimer.unref();
 
   function stripDetailFields(item) {
-    const { body_markdown, runs, events, plan, messages, ...summary } = item;
+    const { body_markdown, runs, events, plan, messages, rounds, related, metrics, ...summary } = item;
+    // The board gets only the count of the questions; the page reads them from the task.
+    if (summary.readiness) summary.readiness = { state: item.readiness.state, open_questions: (item.readiness.questions || []).length };
     return { ...summary, content_version: contentVersion(item) };
   }
 
@@ -176,8 +179,12 @@ export function createMockServer({ scenario = 'default', autoAuth = false } = {}
     if (req.method === 'POST' && pathname === '/__dev/trigger-sse') {
       try {
         const body = await readJsonBody(req);
-        if (body.mutateTitle && db.items[0]) {
-          db.items[0].title = String(body.mutateTitle);
+        const target = body.mutateNumber
+          ? db.items.find((it) => it.number === Number(body.mutateNumber))
+          : db.items[0];
+        if (target) {
+          if (body.mutateTitle !== undefined) target.title = String(body.mutateTitle);
+          if (body.mutateBody !== undefined) target.body_markdown = String(body.mutateBody);
         }
       } catch {
         // ignore optional body
@@ -1325,6 +1332,8 @@ export function createMockServer({ scenario = 'default', autoAuth = false } = {}
         sendJson(res, 405, { error: 'Método não permitido.' });
         return;
       }
+
+      if (await handleTaskRequest({ req, res, pathname, db, sendJson, readJsonBody, checkWriteHeaders, actionControl, contentVersion, stripDetailFields, broadcastBoard })) return;
 
       // Item detail & actions: /api/v1/items/{owner}/{repo}/{number}[/move|/retry|/stop|/close]
       const itemMatch = pathname.match(/^\/api\/v1\/items\/([^/]+)\/([^/]+)\/(\d+)(?:\/(move|retry|stop|close))?$/);

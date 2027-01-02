@@ -38,6 +38,7 @@ Available `--scenario` values:
 - `history`: an item with `owner_action: accept_history` (the retry only clears it with `{"accept_history":true}`) and a removed issue (`removed: true`).
 - `traces`: detailed run history examples covering rejected format (`run.problems`), quota provider switch with `retry_at`, failed command with truncated output, timeout with stderr diagnostics, live polling run, old run (`available: false`), and trace endpoint error recovery.
 - `orchestration`: agent runtime enabled; items with a one-part plan, a five-part plan with two levels and warnings, a twenty-part plan, a failed part, a conflict while joining, a waiting part with its reason, long texts, and a no-plan item with messages in every delivery state.
+- `task`: the page of a task in each situation: four parts that depend on each other, no plan, twenty parts, a failed part, questions of the readiness check, a plan to approve, a task that came back, two reviews that disagree, a finished task, one that never ran, hostile texts, and an archived task.
 
 The factory health page (`#health`) has data in `default`, hostile texts in `malicious`, and an unknown state in `empty` and `error`.
 
@@ -50,7 +51,11 @@ node --test web/dashboard/dev/test-projects-browser.mjs web/dashboard/dev/test-p
 
 `make dashboard-test` installs packages if the manifest or lock changed, type-checks (`tsc --noEmit`), builds `dist/`, and runs:
 - `test-unit.mjs`: unit tests for formatting, Markdown safety, state helpers, and legacy views.
-- `test-browser.mjs`: headless Chrome E2E tests covering moves, conflicts, detail traces, orchestration, XSS, SSE, themes, and auth expiry.
+- `test-browser.mjs`: headless Chrome E2E tests covering moves, conflicts, the proof of a task, XSS, SSE, themes, and auth expiry.
 - `test-shell-browser.mjs`: login states, header + sidebar rail (open/close/reload persistence/tooltips) and mobile drawer (focus/Escape/backdrop/scroll lock), bottom dock, 1024 px breakpoint, horizontal overflow at 390/768/1024/1440, strict CSP (`securitypolicyviolation`) on every route/theme/width, AA contrast for muted ink, reduced motion, manifest and icons, and zero requests outside the origin.
 - `test-home-browser.mjs`: Home: what waits for the owner, its actions, conflicts, loading, error and widths.
 - `test-board-browser.mjs`: Board: one stage at a time, cards, filters in the side menu, drag to a stage, live updates, error and widths.
+- `test-task-browser.mjs`: Task: header, "Agente vs prova GitHub", the isometric floor and its list of parts, live updates that keep the animations, reduced motion and widths.
+- `test-task-runs-browser.mjs`: Task: console of the Lead, conversation, runs with live traces, rounds, description, history and metrics.
+- `test-task-actions-browser.mjs`: Task: the card of what waits for the owner, the forms (send back, approve, edit, archive, delete, follow up) and the side menu.
+- `test-task-team-browser.mjs`: Task: division, team, decisions of the Lead, and the archive.

@@ -338,6 +338,27 @@ export async function investigate(fingerprint) {
   }
 }
 
+// loadArchive reads the first page, or adds the page that starts at before.
+export async function loadArchive(before = '') {
+  state.archive.loading = true;
+  state.archive.error = null;
+  notify();
+  try {
+    const page = await api.getArchive(before);
+    const items = Array.isArray(page?.items) ? page.items : [];
+    state.archive.data = {
+      items: before ? [...(state.archive.data?.items || []), ...items] : items,
+      nextBefore: page?.next_before || '',
+    };
+  } catch (err) {
+    if (handleAuthError(err)) return;
+    state.archive.error = err instanceof ApiError ? err.message : 'Não foi possível ler as tasks arquivadas.';
+  } finally {
+    state.archive.loading = false;
+    notify();
+  }
+}
+
 export async function loadDetail(repo, number, silent = false) {
   const seq = ++reqSeq.detail;
   const startApplySeq = applySeq;
@@ -394,6 +415,7 @@ export async function refreshAll(silent = false) {
   if (state.route.view === 'health' || state.health.data) {
     tasks.push(loadHealth(silent));
   }
+  if (state.route.view === 'archive') tasks.push(loadArchive());
   if (state.route.view === 'detail' && state.route.repo && state.route.number != null) {
     tasks.push(loadDetail(state.route.repo, state.route.number, silent));
   }

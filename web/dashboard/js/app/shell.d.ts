@@ -1,9 +1,48 @@
-export type View = 'overview' | 'board' | 'detail' | 'factory' | 'agents' | 'projects' | 'metrics' | 'health';
+export type View = 'overview' | 'board' | 'archive' | 'detail' | 'factory' | 'agents' | 'projects' | 'metrics' | 'health';
 export type SseStatus = 'offline' | 'connecting' | 'live' | 'reconnecting';
 
 export type Stage = 'backlog' | 'refining' | 'ready' | 'in-progress' | 'review' | 'pull-request' | 'staging' | 'done';
 
+/** A part of the task page. null is the first one, the factory floor. */
+export type TaskSection = 'team' | 'conversation' | 'runs' | 'rounds' | 'description' | 'history' | 'metrics';
+export type TaskDialog = 'move' | 'edit' | 'archive' | 'delete' | 'follow_up' | 'approve';
+
+export interface AgentSpec {
+  cli: string;
+  provider?: string;
+  model?: string;
+}
+
 export interface Run {
+  id?: string;
+  attempt?: number;
+  round?: number;
+  activity?: string;
+  error?: string | null;
+  failure_kind?: string | null;
+  retry_at?: string | null;
+  problems?: { field?: string; problem?: string }[];
+  warning?: string | null;
+  blocked_reason?: string;
+  review_kind?: string;
+  review?: { decision: string; findings?: Record<string, number> } | null;
+  work_saved?: boolean | null;
+  risks?: string[];
+  tests_run?: { command: string; passed: boolean; details: string }[];
+  input_tokens?: number;
+  fresh_input_tokens?: number;
+  cached_input_tokens?: number;
+  output_tokens?: number;
+  usage_unknown?: boolean;
+  queue_note?: string;
+  took_over_from?: string;
+  takeover_reason?: string;
+  work_note?: string;
+  next_step?: string;
+  problem_type?: string;
+  problem_reason_id?: string;
+  problem_actor?: string;
+  problem_owner_action?: string;
   state?: string;
   role?: string;
   cli?: string | null;
@@ -31,10 +70,183 @@ export interface BoardItem {
   owner_action?: string | null;
   allowed_moves?: Stage[];
   production_pr_url?: string | null;
-  pr?: { number: number; url: string; checks?: string } | null;
+  pr?: { number: number; url: string; checks?: string; review?: string } | null;
   run?: Run | null;
   /** Only for a task divided in parts. */
   parts?: { total: number; accepted: number } | null;
+}
+
+export type PartState =
+  | 'waiting' | 'queued' | 'running' | 'delivered' | 'returned' | 'accepted' | 'joining' | 'joined' | 'failed' | 'cancelled';
+
+export interface Part {
+  id: string;
+  title: string;
+  task: string;
+  files?: string[];
+  acceptance?: string[];
+  depends_on?: string[];
+  agent?: AgentSpec | null;
+  token_budget?: number;
+  state: PartState;
+  wait_reason?: string;
+  returns?: number;
+  tokens?: number;
+  runs?: Run[];
+  branch_url?: string;
+  decision?: string;
+  updated_at?: string;
+}
+
+export interface LeadTurn {
+  at: string;
+  source: string;
+  run_id?: string;
+  summary: string;
+  actions?: { action: string; part?: string; text?: string; agent?: AgentSpec | null; parts?: Partial<Part>[]; refused?: string }[];
+}
+
+export interface Plan {
+  contract?: string;
+  parts?: Part[];
+  warnings?: string[];
+  lead_turns?: LeadTurn[];
+}
+
+export type DivisionMode = 'lead' | 'divide' | 'single';
+
+export interface ReviewStatus {
+  kind: 'behavior' | 'security' | 'full';
+  state: 'waiting' | 'running' | 'approved' | 'changes_requested';
+  agent?: string;
+  run_id?: string;
+  tokens?: number;
+}
+
+export interface Message {
+  id: string;
+  at: string;
+  from: 'owner' | 'lead' | 'agent' | 'factory';
+  to: string;
+  mode?: '' | 'guide' | 'pause' | 'adjust';
+  text: string;
+  state: 'sent' | 'delivered' | 'next_run' | 'not_delivered';
+  run_id?: string;
+}
+
+export interface Round {
+  number: number;
+  started_at: string;
+  ended_at?: string | null;
+  origin?: { reason: string; from: string; to: string; keep_code: boolean; actor: string; source: string } | null;
+  pr?: number | null;
+  pr_url?: string;
+  outcome?: 'returned' | 'merged' | 'completed' | 'cancelled' | '';
+  runs: number;
+  tokens: number;
+  duration_hours: number;
+}
+
+/** The task with everything of its page: GET /api/v1/items/{owner}/{repo}/{number} (internal/board). */
+export interface TaskDetail extends BoardItem {
+  url?: string;
+  author?: string;
+  created_at?: string;
+  content_version?: string;
+  blocked_reason?: string | null;
+  body_markdown?: string;
+  branch_url?: string;
+  merged?: boolean;
+  closed?: { outcome: 'completed' | 'cancelled'; without_staging?: boolean; pr_closed?: boolean; at: string; by_owner: boolean } | null;
+  closing?: { outcome: string; error?: string } | null;
+  returning?: { from: string; to: string; reason: string; keep_code: boolean; error?: string; at: string } | null;
+  allowed_returns?: Stage[];
+  allowed_actions?: ('edit' | 'archive' | 'delete' | 'follow_up')[];
+  round?: number;
+  /** The task came back to Refinamento and waits for the owner to change it or to call the Lead. */
+  owner_turn?: boolean;
+  problem?: { type: string; type_label: string; reason_id: string; reason: string; actor: string; owner_action: string; needs_owner: boolean } | null;
+  division?: { mode: DivisionMode; agents: AgentSpec[]; reason?: string; editable: boolean } | null;
+  reviews?: ReviewStatus[];
+  readiness?: {
+    state: 'checking' | 'questions' | 'ready';
+    rounds?: number;
+    check?: Record<'goal' | 'criteria' | 'verification' | 'access_and_data' | 'dependencies' | 'risks' | 'size', string> & { checked?: string[] };
+    questions?: { id: string; topic: string; question: string; options?: string[] }[];
+    answers?: { id: string; topic?: string; answer: string; at: string }[];
+    missing?: string[];
+    wait_reason?: string;
+    force_spec?: boolean;
+  } | null;
+  runs?: Run[];
+  events?: { at: string; kind: string; text: string; url: string | null }[];
+  related?: { repo: string; number: number; title: string; url: string; relation: 'follow_up' | 'origin' }[];
+  plan?: Plan | null;
+  messages?: Message[];
+  rounds?: Round[];
+  metrics?: TaskMetrics | null;
+}
+
+export interface TaskMetrics {
+  started_at: string | null;
+  merged_at: string | null;
+  lead_time_hours: number | null;
+  stages?: { stage: string; hours: number; entries: number }[];
+  agent_hours: number | null;
+  owner_wait_hours: number | null;
+  breakdown?: { agents_hours: number; ci_hours: number; owner_hours: number; other_hours: number } | null;
+  tokens?: { total: number; cached_pct: number | null } | null;
+  runs: number;
+  failed_runs: number;
+  corrections?: { total: number; ci: number; review: number; owner: number; unknown: number };
+  first_pass_checks: boolean | null;
+  returns?: number;
+  readiness_rounds?: number;
+}
+
+export interface TraceStep {
+  seq: number;
+  at?: string;
+  kind: string;
+  status?: string;
+  title?: string;
+  tool?: string;
+  command?: string;
+  output?: string;
+  reason?: string;
+  provider?: string;
+  model?: string;
+  input_tokens?: number;
+  output_tokens?: number;
+  exit_code?: number | null;
+  duration_ms?: number | null;
+  truncated?: boolean;
+}
+
+export interface Trace {
+  run?: Run;
+  live: boolean;
+  available: boolean;
+  truncated?: boolean;
+  steps?: TraceStep[];
+  diagnostics?: string;
+}
+
+export interface ArchivedItem {
+  repo: string;
+  number: number;
+  title: string;
+  url: string;
+  stage: Stage;
+  outcome: 'completed' | 'cancelled';
+  archived_at: string;
+  archived_reason?: string;
+}
+
+/** The CLIs and the agents of each role. null before it is read. */
+export interface ClisData {
+  enabled: boolean;
+  roles?: { role: string; label: string; entries: (AgentSpec & { label: string; eligible: boolean; reason?: string })[] }[];
 }
 
 export interface Project {
@@ -61,12 +273,40 @@ export interface BoardData {
 export const state: {
   auth: 'checking' | 'unauthenticated' | 'authenticated';
   theme: 'light' | 'dark';
-  route: { view: View };
+  route: { view: View; repo: string | null; number: number | null; section?: TaskSection | null };
   sseStatus: SseStatus;
   board: { data: BoardData | null; loading: boolean; error: string | null };
   projects: { data: { projects?: Project[] } | null };
   /** Percentage of tasks merged without a correction of the owner. null without data. */
   autonomy: number | null;
+  detail: { data: TaskDetail | null; loading: boolean; error: string | null; key: string | null };
+  /** What is open on the page of the current task. It is new for each task. */
+  detailUi: {
+    selectedPart: string | null;
+    selectedRun: string | null;
+    dialog: TaskDialog | null;
+    expandedRuns: Set<string>;
+    expandedSteps: Set<string>;
+    autoOpenedRuns?: Set<string>;
+    diagnosticsOpen: Set<string>;
+    runFilters: Record<string, 'all' | 'problems' | undefined>;
+    /** Answers of the owner to a blocked run, by `${itemKey}:${runId}`. */
+    answers?: Record<string, string>;
+    messageDraft: {
+      to: string;
+      mode: 'guide' | 'pause' | 'adjust';
+      text: string;
+      changesScope: boolean;
+      sending: boolean;
+      error: string | null;
+      pendingId: string | null;
+      pendingSignature?: string | null;
+      pendingPayload: { to: string; mode: string; text: string; changesScope: boolean } | null;
+    };
+  };
+  runTraces: Record<string, { loading: boolean; error: string | null; data: Trace | null } | undefined>;
+  clis: { data: ClisData | null };
+  archive: { data: { items: ArchivedItem[]; nextBefore: string } | null; loading: boolean; error: string | null };
   filters: Filters;
   /** The stage that the board shows. */
   boardStage: Stage;
@@ -87,8 +327,36 @@ export const actions: {
   openCreateModal(): void;
   refreshAll(silent: boolean): Promise<void>;
   logout(): Promise<void>;
-  openItem(repo: string, number: number): void;
-  moveItem(item: BoardItem, stage: Stage): Promise<void>;
+  openItem(repo: string, number: number, forceReload?: boolean): void;
+  openTaskSection(section: TaskSection | null): void;
+  openDialog(name: TaskDialog): void;
+  closeDialog(): void;
+  notifyUserAction(): void;
+  selectPart(partId: string): void;
+  toggleRun(item: TaskDetail, runId: string, forceOpen?: boolean): void;
+  toggleStep(runId: string, seq: number): void;
+  setRunFilter(runId: string, filter: 'all' | 'problems'): void;
+  toggleDiagnostics(runId: string): void;
+  openFailingStep(item: TaskDetail, runId: string): void;
+  copyRunReport(item: TaskDetail, run: Run): Promise<void>;
+  loadRunTrace(repo: string, number: number, runId: string, silent?: boolean): Promise<void>;
+  sendMessage(item: TaskDetail, input?: { to?: string; mode?: string; text?: string; changesScope?: boolean }): Promise<void>;
+  answerItem(item: TaskDetail, runId: string, answer: string): Promise<void>;
+  stopItem(item: BoardItem): Promise<void>;
+  closeItem(item: BoardItem, options?: { withoutStaging?: boolean }): Promise<void>;
+  /** These answer null when the factory refused; the reason is in a toast. */
+  returnItem(item: TaskDetail, input: { to: Stage; reason: string; keepCode: boolean }, onError?: (message: string) => void): Promise<unknown>;
+  refineItem(item: TaskDetail, note?: string, onError?: (message: string) => void): Promise<unknown>;
+  editItem(item: TaskDetail, input: { title?: string; description?: string; specification?: string; contentVersion?: string }, onError?: (message: string) => void): Promise<unknown>;
+  archiveItem(item: TaskDetail, reason?: string, onError?: (message: string) => void): Promise<unknown>;
+  unarchiveItem(item: ArchivedItem): Promise<unknown>;
+  deleteItem(item: TaskDetail, confirm: string, onError?: (message: string) => void): Promise<unknown>;
+  followUpItem(item: TaskDetail, input: { title: string; body: string; type: string; priority: string; sensitive: boolean }, onError?: (message: string) => void): Promise<unknown>;
+  answerReadiness(item: TaskDetail, answers: { id: string; answer: string }[], onError?: (message: string) => void): Promise<unknown>;
+  setDivision(item: TaskDetail, choice: { mode: DivisionMode; agents: AgentSpec[] }): Promise<unknown>;
+  setPartAgent(item: TaskDetail, partId: string, agent: AgentSpec | null): Promise<unknown>;
+  loadArchive(before?: string): Promise<void>;
+  moveItem(item: BoardItem, stage: Stage, opts?: { contentVersion?: string; skipConfirm?: boolean; onError?: (message: string) => void }): Promise<boolean>;
   acceptHistory(item: BoardItem): Promise<void>;
   retryItem(item: BoardItem): Promise<void>;
   setFilter(key: keyof Filters, value: string): void;
@@ -113,6 +381,67 @@ export class ApiError extends Error {
 
 export const iconPaths: Record<string, string[]>;
 
+export const EVENT_KIND_LABELS: Record<string, string>;
+export const NO_DATA: string;
+export const FAILURE_KIND_LABELS: Record<string, string>;
+export const PROJECT_PAUSED_MESSAGE: string;
+export const PROJECT_PAUSED_RESUME_NOTE: string;
+export const REVIEW_DECISION_LABELS: Record<string, string>;
+export const RUN_STATE_LABELS: Record<string, string>;
+export const STAGING_UNCONFIGURED_MESSAGE: string;
+export const STEP_KIND_LABELS: Record<string, string>;
+export const STEP_STATUS_LABELS: Record<string, string>;
+
+export interface TraceSummary {
+  available: boolean;
+  stepCount: number;
+  commands: number;
+  failedCommands: number;
+  switches: number;
+  errors: number;
+  inputTokens: number | null;
+  outputTokens: number | null;
+  totalTokens: number | null;
+  currentStep: TraceStep | null;
+  activeProvider: string | null;
+  activeModel: string | null;
+}
+
+/** "Codex · openai / gpt-6.2-sol" of a run. */
+export function agentText(run: Run, provider?: string | null, model?: string | null): string;
+export function awaitingOwnerMergeMessage(item: BoardItem): string;
+export function canFinishWithoutStaging(item: BoardItem, projects?: Project[]): boolean;
+export function closureOutcomeLabel(item: TaskDetail): string;
+export function eventText(event: { kind: string; text: string }): string;
+export function explainFailure(input: { item?: TaskDetail; run: Run | null; trace?: Trace | null }): { id: string; what: string; why: string; next: string; known: boolean };
+export function findFailingPhaseLabel(trace?: Trace | null): string | null;
+export function findFailingStep(trace?: Trace | null): TraceStep | null;
+export function formatCorrections(value: TaskMetrics['corrections']): string;
+export function formatDateTime(value: string | null | undefined): string;
+export function formatDurationMs(ms: number | null | undefined): string;
+export function formatInputTokensLine(run: Run, totalInput: number | null | undefined): string;
+export function formatInt(value: number | null | undefined): string;
+export function formatNullable(value: unknown, formatter?: (val: unknown) => string): string;
+export function formatPercent(value: number | null | undefined): string;
+export function formatReviewFindings(review: Run['review']): string | null;
+export function formatSpan(hours: number | null | undefined): string;
+export function formatTimeSec(value: string | null | undefined): string;
+export function formatTokens(value: number | null | undefined): string;
+export function historicalRunNotice(item: BoardItem, run: Run): string | null;
+export function isHistoricalFailedRun(item: BoardItem, run: Run | null): boolean;
+export function isProblemStep(step: TraceStep | null | undefined): boolean;
+export function isProjectPaused(item: BoardItem, projects?: Project[]): boolean;
+export function isRunActive(run: Run | null | undefined, trace?: Trace | null): boolean;
+export function isStagingUnconfigured(item: BoardItem, projects?: Project[]): boolean;
+export function problemMeta(item: TaskDetail, run?: Run | null): { type: string; typeLabel: string; reason: string; actor: string; ownerAction: string; needsOwner: boolean } | null;
+export function roleLabel(role: string | undefined): string;
+export function runAgentNotes(run: Run): string[];
+export function runCurrentActivity(run: Run, trace?: Trace | null): string;
+export function sanitizeText(text: string): string;
+export function shortenRunSummary(raw: string | null | undefined, maxLen?: number): { text: string; full: string; truncated: boolean };
+export function summarizeTrace(trace: Trace | null | undefined, run?: Run | null): TraceSummary;
+export function renderSafeMarkdown(text: string): Node;
+export function traceKey(repo: string, number: number, runId: string): string;
 export function formatTime(value: string | undefined): string;
 export function isAwaitingOwnerMerge(item: BoardItem): boolean;
 export function isClosed(item: BoardItem): boolean;
@@ -134,3 +463,7 @@ export function signedIn(): Promise<void>;
 export function renderLegacyView(): Node;
 export function attachView(view: { root: HTMLElement; commit: () => void }): void;
 export function subscribeStatus(listener: () => void): () => void;
+
+export const CHECK_LABELS: Record<string, string>;
+export const REVIEW_LABELS: Record<string, string>;
+export function syncLivePolling(): void;

@@ -1,5 +1,15 @@
+import { task } from './pt-BR-task';
+import { taskActions } from './pt-BR-task-actions';
+import { taskRuns } from './pt-BR-task-runs';
+import { taskTeam } from './pt-BR-task-team';
+
 // Visible texts of the React components. An English catalog must have the same keys.
 export const ptBR = {
+  ...task,
+  ...taskRuns,
+  ...taskActions,
+  ...taskTeam,
+
   'brand.name': 'AI TOWN',
   'brand.tagline': 'SOFTWARE FACTORY',
 

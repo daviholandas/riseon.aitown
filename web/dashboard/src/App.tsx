@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { state } from '../js/app/shell.js';
+import { Archive } from './archive/Archive';
 import { Board } from './board/Board';
 import { LegacyView } from './bridge/LegacyView';
 import { Home } from './home/Home';
@@ -9,6 +10,7 @@ import { Header } from './shell/Header';
 import { MobileDock } from './shell/MobileDock';
 import { Sidebar } from './shell/Sidebar';
 import { StaleBanner } from './shell/StaleBanner';
+import { Task } from './task/Task';
 import { useMediaQuery } from './ui/hooks';
 
 const DESKTOP = '(min-width: 1024px)';
@@ -28,6 +30,10 @@ function Screen() {
       return <Home />;
     case 'board':
       return <Board />;
+    case 'archive':
+      return <Archive />;
+    case 'detail':
+      return <Task />;
     case 'factory':
       return <FactoryEmpty />;
     default:
@@ -75,7 +81,8 @@ export function App(_: { version: number }) {
         <StaleBanner />
         <Screen />
       </div>
-      {!desktop && <MobileDock inert={open} />}
+      {/* On a task the console of the Lead takes the place of the dock. */}
+      {!desktop && state.route.view !== 'detail' && <MobileDock inert={open} />}
     </>
   );
 }
