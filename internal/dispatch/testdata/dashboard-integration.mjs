@@ -34,7 +34,7 @@ try {
   await move('Pronto', 'ready', true);
   await move('Backlog', 'backlog', false);
 
-  await browser.evalJs(`Array.from(document.querySelectorAll('header button')).find((b) => b.textContent.includes('Novo item')).click()`);
+  await browser.evalJs(`document.querySelector('[data-focus-key="sidebar-new-item"]').click()`);
   await browser.waitFor(`document.querySelector('#new-item-title')`);
   await browser.evalJs(`
     document.querySelector('#new-item-title').value = 'Dashboard integration item';

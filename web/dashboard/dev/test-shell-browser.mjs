@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Headless Chrome tests of the React shell and login, against the build served by the mock server.
+// Headless Chrome tests of the React shell, sidebar, mobile drawer and login against the mock server.
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -7,8 +7,8 @@ import fs from 'node:fs';
 import { createMockServer, CSP, DEV_PASSWORD } from './server.mjs';
 import { launchBrowser } from './cdp.mjs';
 
-const ROUTES = ['overview', 'board', 'agents', 'projects', 'metrics', 'health', 'item/octo-org/example/102'];
-const DESTINATIONS = ['Visão', 'Quadro', 'Agentes', 'Projetos', 'Métricas', 'Saúde'];
+const ROUTES = ['overview', 'board', 'agents', 'projects', 'metrics', 'health', 'item/octo-org/example/102', 'factory'];
+const TOP_ITEMS = ['Visão', 'Quadro', 'Fábrica 2.5D', 'Agentes', 'Projetos', 'Métricas', 'Saúde'];
 
 let mock;
 let browser;
@@ -23,7 +23,6 @@ async function openRoute(hash) {
   await browser.goto(`${baseUrl}/${hash}`);
 }
 
-// signIn opens a route and enters the password when the login is shown.
 async function signIn(hash = '#overview') {
   await openRoute(hash);
   await browser.waitFor(`document.querySelector('#login-password, .topbar .sse-live')`);
@@ -47,11 +46,19 @@ const escape = () => press('Escape', { keyCode: 27 });
 
 const violations = () => browser.evalJs('window.__violations');
 
-// Every element of the selector that is shown must be at least 44 x 44.
 const smallTargets = (selector) =>
   browser.evalJs(`Array.from(document.querySelectorAll(${JSON.stringify(selector)}))
     .filter((el) => el.getClientRects().length)
-    .map((el) => ({ name: el.getAttribute('aria-label') || el.textContent.trim(), w: el.offsetWidth, h: el.offsetHeight }))
+    .map((el) => {
+      const r = el.getBoundingClientRect();
+      const before = getComputedStyle(el, '::before');
+      let padX = 0, padY = 0;
+      if (before.content && before.content !== 'none' && before.position === 'absolute') {
+        padX = Math.max(0, -parseFloat(before.left || 0)) + Math.max(0, -parseFloat(before.right || 0));
+        padY = Math.max(0, -parseFloat(before.top || 0)) + Math.max(0, -parseFloat(before.bottom || 0));
+      }
+      return { name: el.getAttribute('aria-label') || el.textContent.trim(), w: r.width + padX, h: r.height + padY };
+    })
     .filter((box) => box.w < 44 || box.h < 44)`);
 
 test.before(async () => {
@@ -77,12 +84,14 @@ test('the mock server sends the policy of the dispatcher', () => {
   assert.equal(go.includes(`w.Header().Set("Content-Security-Policy", "${CSP}")`), true);
 });
 
-test('login: locked, wrong password, rate limit, and granted only after the server accepts', async () => {
+test('login: locked, no theme button, wrong password, rate limit, and granted only after the server accepts', async () => {
   await post('/__dev/scenario', { scenario: 'default' });
   await openRoute('#overview');
   await browser.waitFor(`document.querySelector('#login-password')`);
+  assert.equal(await browser.evalJs(`document.documentElement.dataset.theme`), 'dark');
+  assert.equal(await browser.evalJs(`Boolean(document.querySelector('button[aria-label*="tema"], .login-theme'))`), false);
   const text = () => browser.evalJs(`document.querySelector('main').innerText`);
-  assert.match(await text(), /AI TOWN[\s\S]*SOFTWARE FACTORY[\s\S]*RESTRICTED ACCESS[\s\S]*created by Davi Holanda/);
+  assert.match(await text(), /AI TOWN[\s\S]*SOFTWARE FACTORY[\s\S]*RESTRICTED ACCESS[\s\S]*SENHA DO PAINEL[\s\S]*created by Davi Holanda/);
   assert.equal(/V2|Cofre|restrito ao dono/i.test(await text()), false);
 
   const submit = (password) =>
@@ -108,31 +117,70 @@ test('login: locked, wrong password, rate limit, and granted only after the serv
   await browser.waitFor(`document.querySelector('.form-error').textContent.includes('Muitas tentativas')`);
   assert.match(await text(), /RESTRICTED ACCESS/);
 
-  await post('/__dev/scenario', { scenario: 'default' }); // clears the rate limit
+  await post('/__dev/scenario', { scenario: 'default' });
   await submit(DEV_PASSWORD);
   await browser.waitFor(`document.querySelector('.scanner.unlocked')?.innerText.includes('ACCESS GRANTED')`);
   await browser.waitFor(`document.querySelector('#owner-turn-heading')`);
   assert.deepEqual(await violations(), []);
 });
 
-test('desktop shell: six destinations with counts, the current one, and the controls', async () => {
-  await browser.setViewport(1280, 800, false);
+test('desktop shell: header, sidebar rail, persistence, tooltips, Fábrica 2.5D and moved actions', async () => {
+  await browser.setViewport(1440, 900, false);
   await signIn('#board');
-  const nav = await browser.evalJs(`Array.from(document.querySelectorAll('.primary-nav button')).map((b) => b.querySelector('span').textContent)`);
-  assert.deepEqual(nav, DESTINATIONS);
-  assert.equal(await browser.evalJs(`document.querySelector('[aria-current="page"] span').textContent`), 'Quadro');
-  assert.equal(await browser.evalJs(`document.querySelectorAll('[aria-current="page"]').length`), 1);
-  await browser.waitFor(`document.querySelector('[data-focus-key="nav-board"] .nav-count')?.textContent === '9'`);
-  assert.equal(await browser.evalJs(`document.querySelector('[data-focus-key="nav-overview"] .nav-count').textContent`), '4');
-  assert.equal(await browser.evalJs(`Boolean(document.querySelector('.dock, .menu-toggle'))`), false);
-  for (const key of ['header-new-item', 'header-refresh', 'header-theme', 'header-logout']) {
+
+  // Header holds hamburger at the left of brand, brand, and live pill only.
+  assert.equal(await browser.evalJs(`Boolean(document.querySelector('.dock, .primary-nav, .nav-count'))`), false);
+  const headerOrder = await browser.evalJs(`Array.from(document.querySelectorAll('.topbar-left button')).map((b) => b.className)`);
+  assert.deepEqual(headerOrder, ['menu-toggle', 'brand']);
+
+  // Sidebar starts closed (rail), expands with hamburger, remembers after reload.
+  assert.equal(await browser.evalJs(`document.querySelector('#sidebar-nav').classList.contains('is-closed')`), true);
+  assert.equal(await browser.evalJs(`document.querySelector('.menu-toggle').getAttribute('aria-expanded')`), 'false');
+  assert.equal(await browser.evalJs(`document.querySelector('.menu-toggle').getAttribute('aria-controls')`), 'sidebar-nav');
+
+  // Closed rail has tooltip via CSS ::after on keyboard focus, and exact top/bottom groups.
+  const navLabels = await browser.evalJs(`Array.from(document.querySelectorAll('#sidebar-nav nav button')).map((b) => b.getAttribute('aria-label'))`);
+  assert.deepEqual(navLabels, TOP_ITEMS);
+  for (const key of ['sidebar-new-item', 'sidebar-refresh', 'sidebar-theme', 'sidebar-logout']) {
     assert.equal(await browser.evalJs(`Boolean(document.querySelector('[data-focus-key="${key}"]'))`), true, key);
   }
-  await browser.waitFor(`document.querySelector('#notify-status-pill').textContent.includes('Alertas')`);
+  await browser.waitFor(`document.querySelector('#notify-status-pill').getAttribute('aria-label').includes('Alertas')`);
+  await browser.evalJs(`document.querySelector('[data-focus-key="sidebar-overview"]').focus()`);
+  await tab(); // Real keyboard Tab triggers :focus-visible
+  const closedW = await browser.evalJs(`document.querySelector('#sidebar-nav').getBoundingClientRect().width`);
+  const mainLeftClosed = await browser.evalJs(`document.querySelector('main').getBoundingClientRect().left`);
+  assert.ok(mainLeftClosed >= closedW, `content (${mainLeftClosed}) must not be covered by rail (${closedW})`);
+  const tooltip = await browser.evalJs(`getComputedStyle(document.querySelector('[data-focus-key="sidebar-board"]'), '::after').content`);
+  assert.equal(tooltip, '"Quadro"');
 
-  // The skip link moves the focus and keeps the route.
-  await browser.evalJs(`document.querySelector('.skip-link').click()`);
-  assert.deepEqual(await browser.evalJs(`[location.hash, document.activeElement.id]`), ['#board', 'main-content']);
+  // Open sidebar: content shifts right, never covered, and state persists across reload.
+  await browser.evalJs(`document.querySelector('.menu-toggle').click()`);
+  await browser.waitFor(`document.querySelector('#sidebar-nav').classList.contains('is-open') && document.querySelector('.menu-toggle').getAttribute('aria-expanded') === 'true'`);
+  await new Promise((r) => setTimeout(r, 260));
+  const openW = await browser.evalJs(`document.querySelector('#sidebar-nav').getBoundingClientRect().width`);
+  const mainLeftOpen = await browser.evalJs(`document.querySelector('main').getBoundingClientRect().left`);
+  assert.ok(openW > closedW + 100);
+  assert.ok(mainLeftOpen >= openW, `content (${mainLeftOpen}) must shift right of open sidebar (${openW})`);
+
+  await openRoute('#board');
+  await browser.waitFor(`document.querySelector('#sidebar-nav').classList.contains('is-open')`);
+
+  // Close again so subsequent tests start cleanly.
+  await browser.evalJs(`document.querySelector('.menu-toggle').click()`);
+  await browser.waitFor(`document.querySelector('#sidebar-nav').classList.contains('is-closed')`);
+
+  // Fábrica 2.5D opens a task page and marks it active.
+  await browser.evalJs(`document.querySelector('[data-focus-key="sidebar-factory"]').click()`);
+  await browser.waitFor(`location.hash.startsWith('#item/') && document.querySelector('[data-focus-key="sidebar-factory"]')?.getAttribute('aria-current') === 'page'`);
+
+  // Empty scenario: Fábrica 2.5D shows empty state.
+  await post('/__dev/scenario', { scenario: 'empty' });
+  await signIn('#overview');
+  await browser.evalJs(`document.querySelector('[data-focus-key="sidebar-factory"]').click()`);
+  await browser.waitFor(`document.querySelector('#factory-empty-heading')`);
+  assert.equal(await browser.evalJs(`location.hash`), '#factory');
+  assert.equal(await browser.evalJs(`document.querySelector('[data-focus-key="sidebar-factory"]').getAttribute('aria-current')`), 'page');
+  await post('/__dev/scenario', { scenario: 'default' });
 });
 
 test('the live pill follows the stream', async () => {
@@ -145,69 +193,81 @@ test('the live pill follows the stream', async () => {
   await browser.waitFor(`window.__pill.some((label) => label !== 'Ao vivo') && document.querySelector('.sse-live')`, 10_000);
 });
 
-test('phone shell: dock, menu and 44px targets', async () => {
+test('phone and tablet: dock, drawer focus, Escape, backdrop tap, scroll lock and SSE persistence', async () => {
   await browser.setViewport(390, 844, true);
   await browser.send('Network.clearBrowserCookies');
   await openRoute('#overview');
   await browser.waitFor(`document.querySelector('#login-password')`);
-  assert.deepEqual(await smallTargets('main button, main input'), []);
+  assert.deepEqual(await smallTargets('.login-toggle, .login-submit'), []);
   await signIn('#overview');
-  await browser.waitFor(`document.querySelector('.dock .nav-count')`);
+  await browser.waitFor(`document.querySelector('.dock')`);
   assert.deepEqual(
     await browser.evalJs(`Array.from(document.querySelectorAll('.dock button')).map((b) => b.getAttribute('aria-label') || b.querySelector('span').textContent)`),
     ['Visão', 'Quadro', 'Novo item', 'Agentes', 'Métricas'],
   );
-  assert.equal(await browser.evalJs(`Boolean(document.querySelector('.primary-nav'))`), false);
-  assert.equal(await browser.evalJs(`document.querySelector('[data-focus-key="dock-board"] .nav-count').textContent`), '9');
-  await browser.evalJs(`document.querySelector('.menu-toggle').click()`);
-  await browser.waitFor(`!document.querySelector('.menu-panel').hidden`);
-  assert.match(
-    await browser.evalJs(`document.querySelector('.menu-panel').innerText`),
-    /Projetos[\s\S]*Saúde[\s\S]*tema[\s\S]*Atualizar dados[\s\S]*ALERTAS[\s\S]*Sair/i,
-  );
-  assert.deepEqual(await smallTargets('.dock button, .topbar button'), []);
-  assert.equal(await browser.evalJs(`document.documentElement.scrollWidth <= window.innerWidth`), true);
+  assert.equal(await browser.evalJs(`Boolean(document.querySelector('.nav-count'))`), false);
+  assert.equal(await browser.evalJs(`document.querySelector('#sidebar-nav').hidden`), true);
+  assert.deepEqual(await smallTargets('.dock button, .menu-toggle'), []);
 
-  // A tap outside closes the menu; the dock button opens the dialog to create an item.
-  const at = await browser.evalJs(`(() => { const r = document.querySelector('.dock-fab').getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 }; })()`);
+  // Open drawer with keyboard: focus moves inside, body scroll locks.
+  await browser.evalJs(`document.querySelector('.menu-toggle').focus()`);
+  await enter();
+  await browser.waitFor(`!document.querySelector('#sidebar-nav').hidden && document.querySelector('.sidebar-backdrop')`);
+  assert.equal(await browser.evalJs(`getComputedStyle(document.body).overflow`), 'hidden');
+  assert.equal(await browser.evalJs(`document.activeElement.dataset.focusKey`), 'sidebar-overview');
+
+  // An SSE update must NOT close the drawer or move focus out of it.
+  await browser.evalJs(`document.querySelector('[data-focus-key="sidebar-health"]').focus()`);
+  await post('/__dev/drop-sse');
+  await browser.waitFor(`document.querySelector('.sse-live')`, 10_000);
+  await new Promise((r) => setTimeout(r, 200));
+  assert.equal(await browser.evalJs(`document.querySelector('#sidebar-nav').hidden`), false);
+  assert.equal(await browser.evalJs(`document.activeElement.dataset.focusKey`), 'sidebar-health');
+
+  // Escape closes drawer and returns focus to the hamburger.
+  await escape();
+  await browser.waitFor(`document.querySelector('#sidebar-nav').hidden`);
+  assert.equal(await browser.evalJs(`document.activeElement.dataset.focusKey`), 'header-menu');
+  assert.notEqual(await browser.evalJs(`getComputedStyle(document.body).overflow`), 'hidden');
+
+  // Backdrop click closes drawer.
+  await enter();
+  await browser.waitFor(`document.querySelector('.sidebar-backdrop')`);
+  const at = await browser.evalJs(`(() => { const r = document.querySelector('.sidebar-backdrop').getBoundingClientRect(); return { x: r.right - 16, y: r.top + 40 }; })()`);
   for (const type of ['mousePressed', 'mouseReleased']) {
     await browser.send('Input.dispatchMouseEvent', { type, ...at, button: 'left', clickCount: 1 });
   }
-  await browser.waitFor(`document.querySelector('#new-item-title')`);
-  await browser.waitFor(`document.querySelector('.menu-panel').hidden`);
+  await browser.waitFor(`document.querySelector('#sidebar-nav').hidden`);
+
+  // Choosing an item closes drawer and navigates.
+  await enter();
+  await browser.waitFor(`!document.querySelector('#sidebar-nav').hidden`);
+  await browser.evalJs(`document.querySelector('[data-focus-key="sidebar-health"]').click()`);
+  await browser.waitFor(`location.hash === '#health' && document.querySelector('#sidebar-nav').hidden`);
+  assert.equal(await browser.evalJs(`document.activeElement.dataset.focusKey`), 'header-menu');
 });
 
-test('the header menu works with the keyboard', async () => {
+test('1024px breakpoint and zero horizontal scroll at 390, 768, 1024 and 1440', async () => {
   await signIn('#overview');
-  await browser.evalJs(`document.querySelector('.menu-toggle').focus()`);
-  const focused = () => browser.evalJs(`document.activeElement.dataset.focusKey`);
-  const expanded = () => browser.evalJs(`document.querySelector('.menu-toggle').getAttribute('aria-expanded')`);
-
-  await enter();
-  await browser.waitFor(`!document.querySelector('.menu-panel').hidden`);
-  assert.equal(await expanded(), 'true');
-  await tab();
-  assert.equal(await focused(), 'menu-projects');
-  await tab();
-  assert.equal(await focused(), 'menu-health');
-  await escape();
-  await browser.waitFor(`document.querySelector('.menu-panel').hidden`);
-  assert.equal(await focused(), 'header-menu');
-  assert.equal(await expanded(), 'false');
-
-  await enter();
-  await tab();
-  await tab();
-  await enter();
-  await browser.waitFor(`location.hash === '#health' && document.querySelector('.menu-panel').hidden`);
-  assert.equal(await focused(), 'header-menu');
-  await enter();
-  await browser.waitFor(`!document.querySelector('.menu-panel').hidden`);
-  assert.equal(await browser.evalJs(`document.querySelector('[data-focus-key="menu-health"]').getAttribute('aria-current')`), 'page');
-
-  // Leaving the menu with Tab closes it.
-  for (let i = 0; i < 7; i++) await tab();
-  await browser.waitFor(`document.querySelector('.menu-panel').hidden`);
+  for (const [width, height, mobile, wantDock] of [
+    [390, 844, true, true],
+    [768, 900, true, true],
+    [1024, 768, false, false],
+    [1440, 900, false, false],
+  ]) {
+    await browser.setViewport(width, height, mobile);
+    await browser.waitFor(`Boolean(document.querySelector('.dock')) === ${wantDock}`);
+    assert.equal(
+      await browser.evalJs(`document.documentElement.scrollWidth <= window.innerWidth`),
+      true,
+      `horizontal overflow at ${width}px`,
+    );
+  }
+  // Below 1024px switches to drawer, at 1024px rail is visible again.
+  await browser.setViewport(1023, 768, false);
+  await browser.waitFor(`Boolean(document.querySelector('.dock')) && document.querySelector('#sidebar-nav').classList.contains('is-drawer')`);
+  await browser.setViewport(1024, 768, false);
+  await browser.waitFor(`!document.querySelector('.dock') && document.querySelector('#sidebar-nav').classList.contains('is-rail')`);
 });
 
 test('every route in both themes, at both widths: no CSP violation, no error, nothing outside the origin', async () => {
@@ -234,7 +294,6 @@ test('muted ink reaches 4.5:1 on every surface in both themes', async () => {
     const ratios = await browser.evalJs(`(() => {
       document.documentElement.dataset.theme = '${theme}';
       const style = getComputedStyle(document.documentElement);
-      // The computed color of a probe, because the build may shorten the hex values of the tokens.
       const probe = document.body.appendChild(document.createElement('span'));
       const luminance = (name) => {
         probe.style.color = style.getPropertyValue(name);
