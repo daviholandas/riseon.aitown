@@ -58,11 +58,9 @@ func countReviewMarker(reviews []ghReview, runID string) int {
 
 func TestTeamsConfigMigrationAndAPI(t *testing.T) {
 	f := newAgentFixture(t)
-	// Existing agents.json without good_at loads unchanged and becomes the team.
+	// A saved choice without good_at loads unchanged and becomes the team.
 	old := `{"roles":{"engineer":{"entries":[{"cli":"claude","provider":"anthropic","model":"claude-sonnet-5-6"},{"cli":"codex","provider":"openai","model":"gpt-6.2-sol"}],"version":2}}}`
-	if err := os.WriteFile(filepath.Join(f.cfg.StateDir, agentsFileName), []byte(old), 0600); err != nil {
-		t.Fatal(err)
-	}
+	saveDocumentText(t, f.s, agentsDocument, old)
 	f.restart(t)
 
 	p := f.payload(t)
@@ -579,7 +577,7 @@ func TestTeamsOlderStateFileLoads(t *testing.T) {
 	if err != nil {
 		t.Fatalf("openState failed on older state file: %v", err)
 	}
-	defer st.lock.Close()
+	defer st.close()
 	r := st.data.Items["octo-org/example#12"]
 	if r == nil || r.ReviewedHead != "abc" || r.Review != "approved" || len(r.HeadReviews) != 0 {
 		t.Fatalf("unexpected loaded record: %+v", r)
@@ -763,11 +761,9 @@ func TestTeamsPlanAcceptedWhenNoReviewerAvailableThenWaitsAndContinues(t *testin
 
 func TestTeamsHermesOnlyBlocksWhenNoSecondReviewerModel(t *testing.T) {
 	f := newFixture(t)
-	// Write models.json with only zai for reviewer (no second provider).
+	// Save models with only zai for reviewer (no second provider).
 	models := `{"roles":{"reviewer":{"models":[{"provider":"zai","model":"glm-5.4"}],"version":1}}}`
-	if err := os.WriteFile(filepath.Join(f.cfg.StateDir, modelsFileName), []byte(models), 0600); err != nil {
-		t.Fatal(err)
-	}
+	saveDocumentText(t, f.s, modelsDocument, models)
 	if err := f.s.Close(); err != nil {
 		t.Fatal(err)
 	}

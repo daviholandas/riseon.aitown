@@ -27,7 +27,8 @@ func TestStateSavedWithOmpIsReadAsPi(t *testing.T) {
 			"Plan":{"Parts":[{"id":"api","agent":{"cli":"omp","provider":"zai"},"Work":{"AgentChains":{"engineer":[{"cli":"omp","provider":"zai","model":"zai/glm-5.3"}]}}}]},
 			"TokenBase":9007199254740993}}}`)
 
-	choice := openAgentStore(dir).current("engineer", openModelStore(dir))
+	db := testDB(t, dir)
+	choice := openAgentStore(db).current("engineer", openModelStore(db))
 	want := AgentEntry{cliPi, "zai", "zai/glm-5.3"}
 	if !choice.Customized || choice.Version != 7 || len(choice.Entries) != 1 || choice.Entries[0] != want {
 		t.Fatalf("stored choice = %+v", choice)
@@ -37,7 +38,7 @@ func TestStateSavedWithOmpIsReadAsPi(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer st.lock.Close()
+	defer st.close()
 	if st.data.AgentHolds["pi/zai"].Count != 2 || st.data.AgentHolds["codex/openai"].Count != 1 || len(st.data.AgentHolds) != 2 {
 		t.Errorf("holds = %+v", st.data.AgentHolds)
 	}

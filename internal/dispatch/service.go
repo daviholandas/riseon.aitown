@@ -268,20 +268,20 @@ func New(cfg Config, g *GitHub) (*Service, error) {
 	if err != nil {
 		return nil, err
 	}
-	s.projectStore, err = openProjectStore(cfg.StateDir, cfg.Projects)
+	s.projectStore, err = openProjectStore(s.state.db, cfg.Projects)
 	if err != nil {
-		_ = s.state.lock.Close()
+		_ = s.state.close()
 		return nil, err
 	}
-	s.prepareStore, err = openPrepareStore(cfg.StateDir)
+	s.prepareStore, err = openPrepareStore(s.state.db)
 	if err != nil {
-		_ = s.state.lock.Close()
+		_ = s.state.close()
 		return nil, err
 	}
 	s.syncProjectsFromStoreLocked()
 	s.cleanOrphanCheckouts()
-	s.models = openModelStore(cfg.StateDir)
-	s.choices = openAgentStore(cfg.StateDir)
+	s.models = openModelStore(s.state.db)
+	s.choices = openAgentStore(s.state.db)
 	if cfg.AgentsSocket != "" {
 		s.agentRuntime = unixRunner(cfg.AgentsSocket)
 	}
@@ -289,7 +289,7 @@ func New(cfg Config, g *GitHub) (*Service, error) {
 	return s, nil
 }
 
-func (s *Service) Close() error             { return s.state.lock.Close() }
+func (s *Service) Close() error             { return s.state.close() }
 func key(repo string, n int) string         { return repo + "#" + strconv.Itoa(n) }
 func branch(n int) string                   { return "factory/" + strconv.Itoa(n) }
 func utcNow() time.Time                     { return time.Now().UTC() }

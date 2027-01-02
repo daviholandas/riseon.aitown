@@ -809,7 +809,7 @@ func TestProjectsCorruptFileFailsClosed(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(stateDir, projectsFileName), []byte(`{not valid json`), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := openProjectStore(stateDir, []Project{{Repo: "octo-org/example"}}); err == nil {
+	if _, err := openDatabase(stateDir); err == nil {
 		t.Fatal("corrupt projects.json must fail closed")
 	}
 
@@ -817,7 +817,7 @@ func TestProjectsCorruptFileFailsClosed(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(stateDir, projectsFileName), []byte(`{"version":99,"imported":true,"projects":[]}`), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := openProjectStore(stateDir, []Project{{Repo: "octo-org/example"}}); err == nil {
+	if _, err := openDatabase(stateDir); err == nil {
 		t.Fatal("unsupported version projects.json must fail closed")
 	}
 }
@@ -1074,10 +1074,7 @@ func TestProjectsPauseDoesNotStrandReadyRetryOrCorrection(t *testing.T) {
 }
 
 func TestProjectsDisconnectSaveFailureIsConsistent(t *testing.T) {
-	if os.Geteuid() == 0 {
-		t.Skip("chmod 0500 does not prevent root writes")
-	}
-	s, _, stateDir := newProjectFixture(t, "octo-org", []Project{{Repo: "octo-org/initial"}})
+	s, _, _ := newProjectFixture(t, "octo-org", []Project{{Repo: "octo-org/initial"}})
 	s.cfg.NotifyURL = "http://notify-gateway:8080/notify/send"
 	s.cfg.NotifyKey = "test-notify-key"
 	s.mu.Lock()
@@ -1087,10 +1084,9 @@ func TestProjectsDisconnectSaveFailureIsConsistent(t *testing.T) {
 	rec.FormatCorrection = &formatCorrection{Role: "lead", Base: "main"}
 	s.mu.Unlock()
 
-	if err := os.Chmod(stateDir, 0500); err != nil {
+	if err := s.state.db.Close(); err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = os.Chmod(stateDir, 0700) }()
 
 	err := s.DisconnectProject(context.Background(), "octo-org/initial", true)
 	if !errors.Is(err, ErrProjectUnavailable) {
@@ -1098,10 +1094,10 @@ func TestProjectsDisconnectSaveFailureIsConsistent(t *testing.T) {
 	}
 	// Both stores and in-memory state must remain consistent (project still connected).
 	if !s.hasProject("octo-org/initial") {
-		t.Fatal("project must remain connected when dispatcher.json save fails")
+		t.Fatal("project must remain connected when the save of the state fails")
 	}
 	if _, ok := s.projectStore.get("octo-org/initial"); !ok {
-		t.Fatal("projectStore must not drop project when dispatcher.json save fails")
+		t.Fatal("projectStore must not drop project when the save of the state fails")
 	}
 	s.mu.Lock()
 	stillBaselined := s.state.data.Notify.BaselineRepos["octo-org/initial"]

@@ -9,13 +9,13 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
-	"os"
-	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/daviholandas/riseon.aitown/internal/store"
 )
 
 const (
@@ -195,7 +195,7 @@ var (
 )
 
 type modelStore struct {
-	dir     string
+	db      *store.DB
 	mu      sync.Mutex
 	data    modelsDisk
 	warning string
@@ -203,16 +203,15 @@ type modelStore struct {
 	tests   rateGate
 }
 
-func openModelStore(dir string) *modelStore {
+func openModelStore(db *store.DB) *modelStore {
 	ms := &modelStore{
-		dir:     dir,
+		db:      db,
 		data:    modelsDisk{Roles: map[string]storedRoleModels{}},
 		refresh: rateGate{minGap: 10 * time.Second, max: 4, window: time.Minute},
 		tests:   rateGate{minGap: 5 * time.Second, max: 6, window: 2 * time.Minute},
 	}
-	path := filepath.Join(dir, modelsFileName)
-	raw, err := os.ReadFile(path)
-	if errors.Is(err, os.ErrNotExist) {
+	raw, found, err := db.Document(modelsDocument)
+	if err == nil && !found {
 		return ms
 	}
 	if err != nil {
@@ -253,33 +252,7 @@ func openModelStore(dir string) *modelStore {
 }
 
 func (ms *modelStore) saveLocked() error {
-	f, err := os.CreateTemp(ms.dir, ".models-")
-	if err != nil {
-		return err
-	}
-	defer os.Remove(f.Name())
-	defer f.Close()
-	if err = json.NewEncoder(f).Encode(ms.data); err != nil {
-		return err
-	}
-	if err = f.Chmod(0600); err != nil {
-		return err
-	}
-	if err = f.Sync(); err != nil {
-		return err
-	}
-	if err = f.Close(); err != nil {
-		return err
-	}
-	if err = os.Rename(f.Name(), filepath.Join(ms.dir, modelsFileName)); err != nil {
-		return err
-	}
-	d, err := os.Open(ms.dir)
-	if err != nil {
-		return err
-	}
-	defer d.Close()
-	return d.Sync()
+	return saveDocument(ms.db, modelsDocument, ms.data)
 }
 
 func (ms *modelStore) pinnedForRun(role string) []ModelEntry {

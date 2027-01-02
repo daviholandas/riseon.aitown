@@ -4,8 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
-	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -485,9 +483,7 @@ func TestMergedItemBlockedInStagingFromLegacyState(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(f.cfg.StateDir, "dispatcher.json"), raw, 0600); err != nil {
-		t.Fatal(err)
-	}
+	beforeTheDatabase(t, f.cfg.StateDir, map[string]string{dispatcherFileName: string(raw)})
 
 	// Restart from legacy persisted state and run a single tick.
 	f.start(t)

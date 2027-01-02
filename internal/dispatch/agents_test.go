@@ -1,8 +1,6 @@
 package dispatch
 
 import (
-	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -457,14 +455,11 @@ func TestAgentHermesLeadAndItsFallback(t *testing.T) {
 	}
 }
 
-// Saved choices of the Hermes-only dispatcher are kept, and its file is not touched.
+// Saved choices of the Hermes-only dispatcher are kept as they were.
 func TestAgentMigratesSavedModels(t *testing.T) {
 	f := newFixture(t)
 	old := `{"roles":{"lead":{"models":[{"provider":"openai-codex","model":"gpt-6.2-sol"},{"provider":"claude-subscription-directsdk-experimental","model":"claude-sonnet-5-6"}],"version":1},"engineer":{"models":[{"provider":"claude-subscription-directsdk-experimental","model":"claude-opus-5-6"},{"provider":"openai-codex","model":"gpt-6.2-sol"},{"provider":"minimax","model":"MiniMax-M4"}],"version":3},"reviewer":{"models":[{"provider":"kilo","model":"qwen/qwen3.8-flash"}],"version":1}}}`
-	path := filepath.Join(f.cfg.StateDir, modelsFileName)
-	if err := os.WriteFile(path, []byte(old), 0600); err != nil {
-		t.Fatal(err)
-	}
+	saveDocumentText(t, f.s, modelsDocument, old)
 	if err := f.s.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -501,8 +496,8 @@ func TestAgentMigratesSavedModels(t *testing.T) {
 	if code := agents.api(t, "PUT", "/api/v1/models/engineer", `{"models":[{"provider":"minimax","model":"MiniMax-M4"}],"version":3}`, nil); code != 409 {
 		t.Fatalf("legacy write: %d", code)
 	}
-	if kept, err := os.ReadFile(path); err != nil || string(kept) != old {
-		t.Fatalf("models.json changed: %s %v", kept, err)
+	if kept, _, err := agents.s.state.db.Document(modelsDocument); err != nil || string(kept) != old {
+		t.Fatalf("the models changed: %s %v", kept, err)
 	}
 }
 

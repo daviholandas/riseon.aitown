@@ -16,6 +16,8 @@ import (
 	"time"
 
 	"gopkg.in/yaml.v3"
+
+	"github.com/daviholandas/riseon.aitown/internal/store"
 )
 
 func TestModelPoliciesMatchFactory(t *testing.T) {
@@ -122,7 +124,8 @@ func TestValidateModelChainAndValidProviderSync(t *testing.T) {
 
 func TestModelStorePersistenceAndFallback(t *testing.T) {
 	dir := t.TempDir()
-	ms := openModelStore(dir)
+	db := testDB(t, dir)
+	ms := openModelStore(db)
 	if ms.warning != "" {
 		t.Fatalf("missing file should have no warning, got %q", ms.warning)
 	}
@@ -139,7 +142,7 @@ func TestModelStorePersistenceAndFallback(t *testing.T) {
 	}
 
 	// Reopen simulates restart/reinstall with the same volume.
-	reopened := openModelStore(dir)
+	reopened := openModelStore(db)
 	if reopened.warning != "" {
 		t.Fatalf("unexpected warning: %q", reopened.warning)
 	}
@@ -157,10 +160,10 @@ func TestModelStorePersistenceAndFallback(t *testing.T) {
 	}
 
 	// Corrupt JSON falls back safely with warning.
-	if err := os.WriteFile(filepath.Join(dir, modelsFileName), []byte("{corrupt"), 0o600); err != nil {
+	if err := db.Save(store.Change{Documents: map[string][]byte{modelsDocument: []byte("{corrupt")}}); err != nil {
 		t.Fatal(err)
 	}
-	corrupt := openModelStore(dir)
+	corrupt := openModelStore(db)
 	if corrupt.warning == "" {
 		t.Fatalf("corrupt file must report a warning")
 	}
@@ -173,11 +176,10 @@ func TestModelStorePersistenceAndFallback(t *testing.T) {
 		"reviewer": {Models: []ModelEntry{{"openai-codex", "gpt-6.2-sol"}}, Version: 3},
 		"engineer": {Models: custom, Version: 2},
 	}}
-	b, _ := json.Marshal(partial)
-	if err := os.WriteFile(filepath.Join(dir, modelsFileName), b, 0o600); err != nil {
+	if err := saveDocument(db, modelsDocument, partial); err != nil {
 		t.Fatal(err)
 	}
-	mixed := openModelStore(dir)
+	mixed := openModelStore(db)
 	if !strings.Contains(mixed.warning, "Reviewer") {
 		t.Fatalf("expected Reviewer warning, got %q", mixed.warning)
 	}
@@ -191,10 +193,11 @@ func TestModelStorePersistenceAndFallback(t *testing.T) {
 
 func TestModelRunPinningAcrossEdits(t *testing.T) {
 	dir := t.TempDir()
-	ms := openModelStore(dir)
+	db := testDB(t, dir)
+	ms := openModelStore(db)
 	s := &Service{
 		cfg:    Config{StateDir: dir, RunTokenReserve: 1000, Concurrent: 1},
-		state:  &stateFile{dir: dir, data: diskState{Items: map[string]*record{}, Days: map[string]budget{}}},
+		state:  &stateFile{dir: dir, db: db, data: diskState{Items: map[string]*record{}, Days: map[string]budget{}}},
 		models: ms,
 	}
 	firstChoice := []ModelEntry{{"minimax", "MiniMax-M4"}}
