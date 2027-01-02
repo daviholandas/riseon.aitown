@@ -511,7 +511,7 @@ func TestLeadActionRules(t *testing.T) {
 		{"add a used id", board.LeadAction{Action: "add", Parts: []board.PartSpec{testPart("a")}}, nil, true, nil},
 		{"add with unknown dependency", board.LeadAction{Action: "add", Parts: []board.PartSpec{testPart("d", "z")}}, nil, true, nil},
 		{"add over the budget", board.LeadAction{Action: "add", Parts: []board.PartSpec{big}}, nil, true, nil},
-		{"assign", board.LeadAction{Action: "assign", Part: "b", Agent: &board.Agent{CLI: cliCodex, Provider: "openai", Model: "gpt-5.5"}}, nil, false,
+		{"assign", board.LeadAction{Action: "assign", Part: "b", Agent: &board.Agent{CLI: cliCodex, Provider: "openai", Model: "gpt-6.2-sol"}}, nil, false,
 			func(r *record) bool {
 				chain := r.part("b").Work.AgentChains["engineer"]
 				return len(chain) > 0 && chain[0].CLI == cliCodex

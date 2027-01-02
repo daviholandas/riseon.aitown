@@ -632,3 +632,370 @@ func TestTelegramItemShowsDivisionReasonInOneLine(t *testing.T) {
 		t.Fatalf("telegram item did not show division reason on one line:\n%s", open.Text)
 	}
 }
+
+func TestPartNamedAgentWinsOverOwnerListOrder(t *testing.T) {
+	f := newAgentFixture(t)
+	refining(f.fixture)
+	// Owner list is [claude, codex], part "a" explicitly names codex, part "b" uses configured order (null).
+	if code := f.api(t, "PUT", "/api/v1/items/"+testRepo+"/12/division", `{"mode":"divide","agents":[{"cli":"claude","provider":"anthropic","model":"claude-sonnet-5-6"},{"cli":"codex","provider":"openai","model":"gpt-6.2-sol"}]}`, nil); code != 200 {
+		t.Fatalf("put division: %d", code)
+	}
+	pa, pb := testPart("a"), testPart("b", "a")
+	pa.Agent = &board.Agent{CLI: cliCodex, Provider: "openai", Model: "gpt-6.2-sol"}
+	f.agents.script(cliHermes, step{summary: planSummary(pa, pb)})
+	f.until(t, func() bool { return hasSpec(card{issue: f.f.i}) && f.record12().Active == nil })
+	f.ticks(1)
+
+	// Approve and start part "a": it must run on codex (NOT claude), and if codex hits quota it falls back to claude.
+	f.agents.script(cliCodex, step{failure: "quota"})
+	d := f.detail(t)
+	if code := f.api(t, "POST", "/api/v1/items/"+testRepo+"/12/move", `{"from":"refining","to":"ready","content_version":"`+d.ContentVersion+`"}`, nil); code != 200 {
+		t.Fatalf("approve: %d", code)
+	}
+	f.until(t, func() bool { return len(f.ran("engineer")) >= 2 })
+	if got := f.ran("engineer"); !slices.Equal(got[:2], []string{cliCodex, cliClaude}) {
+		t.Fatalf("expected part a to run on [codex, claude], got %v", got)
+	}
+
+	// Verify assign and chainFor also keep the named agent first, then owner order.
+	f.s.mu.Lock()
+	r := &record{
+		Division: &board.DivisionChoice{
+			Mode: board.DivisionDivide,
+			Agents: []board.Agent{
+				{CLI: cliClaude, Provider: "anthropic", Model: "claude-sonnet-5-6"},
+				{CLI: cliCodex, Provider: "openai", Model: "gpt-6.2-sol"},
+				{CLI: cliPi, Provider: "zai", Model: "zai/glm-5.4"},
+			},
+		},
+		Plan: &taskPlan{Contract: "c", Parts: []*planPart{{PartSpec: testPart("x"), State: board.PartQueued, Work: &record{}}}},
+	}
+	r.link()
+	if why, _ := f.s.applyLeadAction(t.Context(), card{repo: testRepo, issue: f.f.i}, r,
+		&board.LeadAction{Action: "assign", Part: "x", Agent: &board.Agent{CLI: cliPi, Provider: "zai", Model: "zai/glm-5.4"}}, "assign-1"); why != "" {
+		f.s.mu.Unlock()
+		t.Fatalf("assign refused: %s", why)
+	}
+	chain := f.s.chainFor(r.part("x").Work, "engineer")
+	f.s.mu.Unlock()
+	if len(chain) != 3 || chain[0].CLI != cliPi || chain[1].CLI != cliClaude || chain[2].CLI != cliCodex {
+		t.Fatalf("expected [pi, claude, codex] after assign, got %+v", chain)
+	}
+}
+
+func TestDivisionChangedWhileLeadWorksRerunsWithoutCorrection(t *testing.T) {
+	// Case A: Owner switches to single while Lead is working on a 2-part plan -> rerun with single prompt, no correction.
+	f := newAgentFixture(t)
+	refining(f.fixture)
+	twoParts := planSummary(testPart("a"), testPart("b"))
+	f.agents.script(cliHermes,
+		step{summary: twoParts, running: true},
+		step{summary: leadJSONWithNullPlan("Dono pediu um agente só.")},
+	)
+	f.working(t, "lead", 1)
+	firstID := f.record12().Active.ID
+	if code := f.api(t, "PUT", "/api/v1/items/"+testRepo+"/12/division", `{"mode":"single"}`, nil); code != 200 {
+		t.Fatalf("put single while Lead runs: %d", code)
+	}
+	f.agents.end(firstID)
+	f.until(t, func() bool { return f.record12().LeadDone && f.record12().Active == nil })
+	if len(f.ran("lead")) != 2 {
+		t.Fatalf("expected 2 lead runs (rerun with new choice), got %d", len(f.ran("lead")))
+	}
+	runs := f.record12().Runs
+	if runs[0].State != "stopped" || runs[0].Error != nil || len(runs[0].Problems) != 0 {
+		t.Fatalf("first run should stop without failure/problems: %+v", runs[0])
+	}
+	if !strings.Contains(f.lastPrompt("lead"), "do NOT divide") || strings.Contains(f.f.i.Body, planOpen) {
+		t.Fatalf("second run did not use single prompt or wrote a plan")
+	}
+
+	// Case B: Owner switches to divide while Lead is working on a null plan -> rerun with divide prompt.
+	f2 := newAgentFixture(t)
+	refining(f2.fixture)
+	f2.agents.script(cliHermes,
+		step{summary: leadJSONWithNullPlan("Pequena."), running: true},
+		step{summary: twoParts},
+	)
+	f2.working(t, "lead", 1)
+	id2 := f2.record12().Active.ID
+	if code := f2.api(t, "PUT", "/api/v1/items/"+testRepo+"/12/division", `{"mode":"divide"}`, nil); code != 200 {
+		t.Fatalf("put divide while Lead runs: %d", code)
+	}
+	f2.agents.end(id2)
+	f2.until(t, func() bool { return f2.record12().LeadDone && f2.record12().Active == nil })
+	if len(f2.ran("lead")) != 2 || f2.record12().Runs[0].State != "stopped" || !strings.Contains(f2.f.i.Body, planOpen) {
+		t.Fatalf("expected rerun with divide prompt: runs=%+v body=%s", f2.record12().Runs, f2.f.i.Body)
+	}
+
+	// Case C: Owner switches to single while Lead runs, and the answer happens to have plan: null -> accepted with 1 run.
+	f3 := newAgentFixture(t)
+	refining(f3.fixture)
+	f3.agents.script(cliHermes, step{summary: leadJSONWithNullPlan("Um agente resolve."), running: true})
+	f3.working(t, "lead", 1)
+	id3 := f3.record12().Active.ID
+	if code := f3.api(t, "PUT", "/api/v1/items/"+testRepo+"/12/division", `{"mode":"single"}`, nil); code != 200 {
+		t.Fatalf("put single while Lead runs: %d", code)
+	}
+	f3.agents.end(id3)
+	f3.until(t, func() bool { return f3.record12().LeadDone && f3.record12().Active == nil })
+	if len(f3.ran("lead")) != 1 || f3.record12().Runs[0].State != "succeeded" {
+		t.Fatalf("compatible answer should be accepted without rerun: %+v", f3.record12().Runs)
+	}
+}
+
+func TestDivisionAndPartAgentFailedCallsLeaveNoHalfChange(t *testing.T) {
+	// 1. putDivision with GitHub 502 on label move leaves record and history untouched.
+	f := newAgentFixture(t)
+	refining(f.fixture)
+	f.agents.script(cliHermes, step{summary: planSummary(testPart("a"), testPart("b"))})
+	f.until(t, func() bool { return hasSpec(card{issue: f.f.i}) && f.record12().Active == nil })
+	f.ticks(1)
+	d := f.detail(t)
+	if code := f.api(t, "POST", "/api/v1/items/"+testRepo+"/12/move", `{"from":"refining","to":"ready","content_version":"`+d.ContentVersion+`"}`, nil); code != 200 {
+		t.Fatalf("approve: %d", code)
+	}
+	savedDigest := f.record12().ReadyDigest
+	base := f.s.g.client.Transport
+	failLabels := true
+	f.s.g.client.Transport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		if failLabels && req.Method == "POST" && strings.HasSuffix(req.URL.Path, "/labels") {
+			rec := httptest.NewRecorder()
+			rec.WriteHeader(502)
+			return rec.Result(), nil
+		}
+		return base.RoundTrip(req)
+	})
+	if w := apiRaw(f, "PUT", "/api/v1/items/"+testRepo+"/12/division", `{"mode":"single"}`); w.Code != 502 {
+		t.Fatalf("expected 502 on GitHub label failure, got %d: %s", w.Code, w.Body)
+	}
+	failLabels = false
+	r := f.record12()
+	if r.Division != nil || len(r.DivisionEvents) != 0 || r.ReadyDigest != savedDigest || !r.LeadDone || r.ReplanNote != "" {
+		t.Fatalf("half change left in memory after 502: div=%+v events=%+v digest=%q leadDone=%v note=%q", r.Division, r.DivisionEvents, r.ReadyDigest, r.LeadDone, r.ReplanNote)
+	}
+
+	// 2. putPartAgent with GitHub 502 on PATCH leaves PlanDigest, PendingPlanDigest, and events untouched.
+	f2 := newAgentFixture(t)
+	refining(f2.fixture)
+	f2.agents.script(cliHermes, step{summary: planSummary(testPart("a"), testPart("b"))})
+	f2.until(t, func() bool { return hasSpec(card{issue: f2.f.i}) && f2.record12().Active == nil })
+	oldDigest := f2.record12().PlanDigest
+	base2 := f2.s.g.client.Transport
+	f2.s.g.client.Transport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		if req.Method == "PATCH" && req.URL.Path == "/repos/"+testRepo+"/issues/12" {
+			rec := httptest.NewRecorder()
+			rec.WriteHeader(502)
+			return rec.Result(), nil
+		}
+		return base2.RoundTrip(req)
+	})
+	if w := apiRaw(f2, "PUT", "/api/v1/items/"+testRepo+"/12/parts/a/agent", `{"cli":"codex","provider":"openai","model":"gpt-6.2-sol"}`); w.Code != 502 {
+		t.Fatalf("expected 502 on PATCH failure, got %d: %s", w.Code, w.Body)
+	}
+	r2 := f2.record12()
+	if r2.PlanDigest != oldDigest || r2.PendingPlanDigest != "" || len(r2.DivisionEvents) != 0 {
+		t.Fatalf("half change after part agent 502: plan=%q pending=%q events=%+v", r2.PlanDigest, r2.PendingPlanDigest, r2.DivisionEvents)
+	}
+
+	// 3. putDivision and createItem with failed save() leave nothing in memory.
+	if os.Geteuid() == 0 {
+		t.Skip("chmod 0500 does not prevent root writes")
+	}
+	stateDir := f2.s.state.dir
+	if err := os.Chmod(stateDir, 0500); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = os.Chmod(stateDir, 0700) }()
+	if w := apiRaw(f2, "PUT", "/api/v1/items/"+testRepo+"/12/division", `{"mode":"single"}`); w.Code != 503 {
+		t.Fatalf("expected 503 on save failure, got %d: %s", w.Code, w.Body)
+	}
+	if f2.record12().Division != nil || len(f2.record12().DivisionEvents) != 0 || !f2.record12().LeadDone {
+		t.Fatalf("putDivision save failure left memory mutated: %+v %+v %v", f2.record12().Division, f2.record12().DivisionEvents, f2.record12().LeadDone)
+	}
+	if w := apiRaw(f2, "POST", "/api/v1/items", `{"repo":"`+testRepo+`","title":"Unsaved","body":"b","type":"feature","priority":"medium","division":{"mode":"single"}}`); w.Code != 503 {
+		t.Fatalf("expected 503 on createItem save failure, got %d: %s", w.Code, w.Body)
+	}
+	f2.s.mu.Lock()
+	for k, rec := range f2.s.state.data.Items {
+		if k != key(testRepo, 12) && rec != nil {
+			f2.s.mu.Unlock()
+			t.Fatalf("createItem save failure left record %s in memory: %+v", k, rec)
+		}
+	}
+	f2.s.mu.Unlock()
+}
+
+func TestPartAgentCrashBetweenPatchAndSaveRecovers(t *testing.T) {
+	f := newAgentFixture(t)
+	refining(f.fixture)
+	f.agents.script(cliHermes, step{summary: planSummary(testPart("a"), testPart("b"))})
+	f.until(t, func() bool { return hasSpec(card{issue: f.f.i}) && f.record12().Active == nil })
+	oldDigest := f.record12().PlanDigest
+
+	fired := crashAt(t, "part-agent-patched")
+	func() {
+		defer func() { _ = recover() }()
+		_ = apiRaw(f, "PUT", "/api/v1/items/"+testRepo+"/12/parts/a/agent", `{"cli":"codex","provider":"openai","model":"gpt-6.2-sol"}`)
+	}()
+	if !*fired {
+		t.Fatal("crashPoint did not fire")
+	}
+	newDigest := planBlockDigest(f.f.i.Body)
+	if newDigest == oldDigest {
+		t.Fatal("GitHub issue body was not patched before crash")
+	}
+
+	// Simulate restart: reload state from disk. PlanDigest is still old, PendingPlanDigest is new.
+	copyDir := t.TempDir()
+	saved, err := os.ReadFile(filepath.Join(f.s.state.dir, "dispatcher.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(copyDir, "dispatcher.json"), saved, 0600); err != nil {
+		t.Fatal(err)
+	}
+	reloaded, err := openState(copyDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reloaded.lock.Close()
+	rec := reloaded.data.Items[key(testRepo, 12)]
+	if rec.PlanDigest != oldDigest || rec.PendingPlanDigest != newDigest {
+		t.Fatalf("unexpected crash state: plan=%q pending=%q want old=%q new=%q", rec.PlanDigest, rec.PendingPlanDigest, oldDigest, newDigest)
+	}
+	// Replace live state in memory with the reloaded disk state, approve new content, and tick.
+	f.s.mu.Lock()
+	f.s.state.data = reloaded.data
+	f.s.mu.Unlock()
+	f.ticks(1)
+	d := f.detail(t)
+	if code := f.api(t, "POST", "/api/v1/items/"+testRepo+"/12/move", `{"from":"refining","to":"ready","content_version":"`+d.ContentVersion+`"}`, nil); code != 200 {
+		t.Fatalf("approve after crash: %d", code)
+	}
+	f.until(t, func() bool { return f.record12().Plan != nil || f.blocked() })
+	if f.blocked() {
+		t.Fatalf("task blocked after crash recovery: %s", f.record12().BlockedReason)
+	}
+	if f.record12().PlanDigest != newDigest || f.record12().PendingPlanDigest != "" {
+		t.Fatalf("PendingPlanDigest not promoted/cleared: plan=%q pending=%q", f.record12().PlanDigest, f.record12().PendingPlanDigest)
+	}
+}
+
+func TestDivisionChangingOnlyAgentsOnAnsweredDivideDoesNotReplan(t *testing.T) {
+	f := newAgentFixture(t)
+	refining(f.fixture)
+	if code := f.api(t, "PUT", "/api/v1/items/"+testRepo+"/12/division", `{"mode":"divide"}`, nil); code != 200 {
+		t.Fatalf("put divide: %d", code)
+	}
+	f.agents.script(cliHermes, step{summary: leadJSONWithNullPlan("Não é possível dividir sem acoplamento.")})
+	f.until(t, func() bool { return f.record12().LeadDone && f.record12().Active == nil })
+	f.ticks(1)
+	d := f.detail(t)
+	if code := f.api(t, "POST", "/api/v1/items/"+testRepo+"/12/move", `{"from":"refining","to":"ready","content_version":"`+d.ContentVersion+`"}`, nil); code != 200 {
+		t.Fatalf("approve: %d", code)
+	}
+	savedDigest := f.record12().ReadyDigest
+	if code := f.api(t, "PUT", "/api/v1/items/"+testRepo+"/12/division", `{"mode":"divide","agents":[{"cli":"codex","provider":"openai","model":"gpt-6.2-sol"}]}`, nil); code != 200 {
+		t.Fatalf("change only agents: %d", code)
+	}
+	r := f.record12()
+	if !f.current("ready") || r.ReadyDigest != savedDigest || !r.LeadDone || r.ReplanNote != "" {
+		t.Fatalf("changing only agents triggered useless replan: labels=%v digest=%q leadDone=%v note=%q", f.f.i.Labels, r.ReadyDigest, r.LeadDone, r.ReplanNote)
+	}
+}
+
+func TestResolveAllowedAgentEnforcesTeamWhenListIsEmpty(t *testing.T) {
+	f := newAgentFixture(t)
+	// Remove codex from the engineering team.
+	if err := f.s.choices.set("engineer", []AgentEntry{
+		{CLI: cliClaude, Provider: "anthropic", Model: "claude-sonnet-5-6"},
+		{CLI: cliPi, Provider: "zai", Model: "zai/glm-5.4"},
+	}, 0, f.s.models); err != nil {
+		t.Fatalf("update engineer team: %v", err)
+	}
+	f.s.mu.Lock()
+	defer f.s.mu.Unlock()
+	r := &record{}
+	if _, ok := f.s.resolveAllowedAgentLocked(r, AgentEntry{CLI: cliCodex, Provider: "openai", Model: "gpt-6.2-sol"}); ok {
+		t.Fatal("resolveAllowedAgentLocked accepted codex after it was removed from the engineering team")
+	}
+	if _, ok := f.s.resolveAllowedAgentLocked(r, AgentEntry{CLI: cliClaude, Provider: "anthropic", Model: "claude-sonnet-5-6"}); !ok {
+		t.Fatal("resolveAllowedAgentLocked refused claude which is in the engineering team")
+	}
+	// An item that already started with codex keeps its own team untouched.
+	running := &record{AgentChains: map[string][]AgentEntry{
+		"engineer": {{CLI: cliCodex, Provider: "openai", Model: "gpt-6.2-sol"}},
+	}}
+	if _, ok := f.s.resolveAllowedAgentLocked(running, AgentEntry{CLI: cliCodex, Provider: "openai", Model: "gpt-6.2-sol"}); !ok {
+		t.Fatal("running item lost an agent from its own team")
+	}
+}
+
+func TestDivisionAndPartAgentReviewerCheckTable(t *testing.T) {
+	// Realistic reviewer-independence stub: normal needs 1 reviewer outside author vendors; sensitive needs 2.
+	// Reviewers available: google (agy) and openai (codex).
+	reviewers := []string{"google", "openai"}
+	fakeCheck := func(authors []AgentEntry, sensitive bool) []board.RunProblem {
+		need := 1
+		if sensitive {
+			need = 2
+		}
+		authorVendors := map[string]bool{}
+		for _, a := range authors {
+			for _, v := range vendors(a.Provider, a.Model) {
+				authorVendors[v] = true
+			}
+		}
+		avail := 0
+		for _, rv := range reviewers {
+			if !authorVendors[rv] {
+				avail++
+			}
+		}
+		if avail < need {
+			return []board.RunProblem{{Field: "agents", Problem: "não sobram revisores independentes"}}
+		}
+		return nil
+	}
+	claude := AgentEntry{CLI: cliClaude, Provider: "anthropic", Model: "claude-sonnet-5-6"}
+	codex := AgentEntry{CLI: cliCodex, Provider: "openai", Model: "gpt-6.2-sol"}
+	agy := AgentEntry{CLI: cliAGY, Provider: "google", Model: ""}
+
+	cases := []struct {
+		name      string
+		entries   []AgentEntry
+		sensitive bool
+		wantOK    bool
+	}{
+		{"single valid normal", []AgentEntry{codex}, false, true},
+		{"single valid sensitive", []AgentEntry{claude}, true, true},
+		{"single invalid sensitive", []AgentEntry{codex}, true, false},
+		{"three fallbacks where one works sensitive", []AgentEntry{codex, agy, claude}, true, true},
+		{"two fallbacks where neither works sensitive", []AgentEntry{codex, agy}, true, false},
+		{"empty list allowed", nil, true, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			probs := checkDivisionReviewers(tc.entries, tc.sensitive, fakeCheck)
+			if tc.wantOK && len(probs) > 0 {
+				t.Fatalf("expected allowed, got %+v", probs)
+			}
+			if !tc.wantOK && len(probs) == 0 {
+				t.Fatal("expected refusal")
+			}
+		})
+	}
+
+	// Whole-plan check for putPartAgent: part a = claude, part b = codex leaves only google (1 < 2 for sensitive).
+	pa, pb := testPart("a"), testPart("b")
+	pa.Agent = &board.Agent{CLI: cliClaude, Provider: "anthropic", Model: "claude-sonnet-5-6"}
+	pb.Agent = &board.Agent{CLI: cliCodex, Provider: "openai", Model: "gpt-6.2-sol"}
+	if probs := fakeCheck(planAuthors(planSpec{Parts: []board.PartSpec{pa, pb}}), true); len(probs) == 0 {
+		t.Fatal("whole-plan check should refuse claude + codex when sensitive needs 2 reviewers")
+	}
+	pb.Agent = &board.Agent{CLI: cliClaude, Provider: "anthropic", Model: "claude-sonnet-5-6"}
+	if probs := fakeCheck(planAuthors(planSpec{Parts: []board.PartSpec{pa, pb}}), true); len(probs) > 0 {
+		t.Fatalf("whole-plan check should allow claude + claude: %+v", probs)
+	}
+}
