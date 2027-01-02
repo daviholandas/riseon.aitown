@@ -342,6 +342,28 @@ def check_schemas_and_examples() -> None:
                     "owner_questions": [],
                     "sensitive": False,
                     "sensitive_reasons": [],
+                    "division_reason": bad_reason,
+                },
+                desc,
+            )
+            for bad_reason, desc in (
+                ("", "an empty division_reason must fail"),
+                ("a" * 401, "a division_reason above 400 characters must fail"),
+                (123, "a non-string division_reason must fail"),
+            )
+        ),
+        *(
+            (
+                "architect-lead",
+                {
+                    "role": "architect-lead",
+                    "summary": "s",
+                    "spec_path": None,
+                    "spec_markdown": None,
+                    "acceptance_criteria": ["c1"],
+                    "owner_questions": [],
+                    "sensitive": False,
+                    "sensitive_reasons": [],
                     "plan": {"contract": "c", "parts": [{**PLAN_PART, **change}]},
                 },
                 desc,
