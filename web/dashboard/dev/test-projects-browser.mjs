@@ -91,14 +91,14 @@ test('3. Missing labels -> confirm dialog -> create labels -> connect project', 
 
   // Open confirmation dialog listing exact missing labels.
   await browser.evalJs(`document.querySelector('[data-focus-key="project-create-labels"]').click()`);
-  await browser.waitFor(`document.querySelector('dialog.modal-dialog[open]')`);
+  await browser.waitFor(`document.querySelector('dialog[data-dialog-kind="confirm"][open]')`);
   const previewLabels = await browser.evalJs(
     `Array.from(document.querySelectorAll('.project-labels-preview li')).map((n) => n.textContent.trim())`,
   );
   assert.deepEqual(previewLabels, ['stage:pull-request', 'sensitive']);
 
   // Confirm creation.
-  await browser.evalJs(`document.querySelector('dialog.modal-dialog .btn-primary').click()`);
+  await browser.evalJs(`document.querySelector('dialog[data-dialog-kind="confirm"] [data-dialog-confirm]').click()`);
   await browser.waitFor(`!document.querySelector('[data-focus-key="project-create-labels"]')`);
   await browser.waitFor(`document.querySelector('[data-focus-key="project-connect-confirm"]')?.disabled === false`);
 
@@ -112,8 +112,8 @@ test('3. Missing labels -> confirm dialog -> create labels -> connect project', 
 test('4. Pause, resume, and disconnect with confirmation', async () => {
   // Pause octo-org/new-service
   await browser.evalJs(`document.querySelector('[data-focus-key="project-pause-octo-org/new-service"]').click()`);
-  await browser.waitFor(`document.querySelector('dialog.modal-dialog[open]')`);
-  await browser.evalJs(`document.querySelector('dialog.modal-dialog .btn-primary').click()`);
+  await browser.waitFor(`document.querySelector('dialog[data-dialog-kind="confirm"][open]')`);
+  await browser.evalJs(`document.querySelector('dialog[data-dialog-kind="confirm"] [data-dialog-confirm]').click()`);
   await browser.waitFor(`document.querySelector('[data-focus-key="project-resume-octo-org/new-service"]')`);
 
   // Resume
@@ -122,15 +122,15 @@ test('4. Pause, resume, and disconnect with confirmation', async () => {
 
   // Disconnect with confirmation
   await browser.evalJs(`document.querySelector('[data-focus-key="project-disconnect-octo-org/new-service"]').click()`);
-  await browser.waitFor(`document.querySelector('dialog.modal-dialog[open]')`);
-  await browser.evalJs(`document.querySelector('dialog.modal-dialog .btn-danger').click()`);
+  await browser.waitFor(`document.querySelector('dialog[data-dialog-kind="confirm"][open]')`);
+  await browser.evalJs(`document.querySelector('dialog[data-dialog-kind="confirm"] [data-dialog-confirm]').click()`);
   await browser.waitFor(`document.querySelectorAll('.project-card').length === 2`);
 });
 
 test('4b. Paused project shows "Projeto pausado" on board card and item detail', async () => {
   await browser.evalJs(`document.querySelector('[data-focus-key="project-pause-octo-org/example"]').click()`);
-  await browser.waitFor(`document.querySelector('dialog.modal-dialog[open]')`);
-  await browser.evalJs(`document.querySelector('dialog.modal-dialog .btn-primary').click()`);
+  await browser.waitFor(`document.querySelector('dialog[data-dialog-kind="confirm"][open]')`);
+  await browser.evalJs(`document.querySelector('dialog[data-dialog-kind="confirm"] [data-dialog-confirm]').click()`);
   await browser.waitFor(`document.querySelector('[data-focus-key="project-resume-octo-org/example"]')`);
 
   // Check board card paused status

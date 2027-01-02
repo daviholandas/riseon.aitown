@@ -1,7 +1,7 @@
 // Routes, filters and the global commands of the shell.
 
 import { notify, state } from '../../state.js';
-import { openCreateItemDialog } from '../../views/create-modal.js';
+import { openCreateItemDialog } from '../dialogs.js';
 import {
   investigate,
   loadAgents,
@@ -108,7 +108,6 @@ export const navigationActions = {
   openCreateModal() {
     const repos = Array.from(new Set([
       ...((state.projects.data?.projects || []).map((p) => p.repo)),
-      ...((state.board.data?.items || []).map((it) => it.repo)),
     ])).sort();
     openCreateItemDialog({
       repos,

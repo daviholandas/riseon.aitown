@@ -15,6 +15,7 @@ import { Sidebar } from './shell/Sidebar';
 import { StaleBanner } from './shell/StaleBanner';
 import { Task } from './task/Task';
 import { useMediaQuery } from './ui/hooks';
+import { DialogHost } from './ui/DialogHost';
 
 const DESKTOP = '(min-width: 1024px)';
 const SIDEBAR_KEY = 'factory_dashboard_sidebar_open';
@@ -79,10 +80,11 @@ export function App(_: { version: number }) {
 
   const closeDrawer = useCallback(() => setDrawerOpen(false), []);
 
-  if (state.auth === 'unauthenticated') return <Login />;
+  if (state.auth === 'unauthenticated') return <><Login /><DialogHost /></>;
   const open = desktop ? desktopOpen : drawerOpen;
   return (
     <>
+      <DialogHost />
       <Header open={open} onToggle={toggle} toggleRef={toggleRef} />
       <Sidebar desktop={desktop} open={open} onClose={closeDrawer} onExpand={toggle} toggleRef={toggleRef} />
       {/* Behind the open drawer nothing takes the focus: only the header and the menu stay reachable. */}

@@ -475,39 +475,6 @@ textarea {
 
 /* Problem Panel (top of item detail when blocked or last run failed) */
 
-.close-task-options {
-  border: 1px solid var(--border);
-  border-radius: 10px;
-  padding: 10px 12px;
-  margin: 0;
-  display: grid;
-  gap: 8px;
-}
-
-.close-task-option {
-  display: flex;
-  align-items: flex-start;
-  gap: 8px;
-  font-size: 14px;
-  cursor: pointer;
-}
-
-.close-task-pr-opt {
-  margin-top: 8px;
-  padding: 8px 10px;
-  border-radius: 8px;
-  border: 1px solid var(--border);
-}
-
-.close-task-summary {
-  margin: 0;
-  padding-left: 18px;
-  display: grid;
-  gap: 4px;
-  font-size: 13px;
-  color: var(--muted);
-}
-
 /* Form inputs */
 .filter-group {
   display: grid;

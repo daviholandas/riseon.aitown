@@ -63,6 +63,7 @@ export interface BoardItem {
   type?: string | null;
   priority?: string | null;
   sensitive?: boolean;
+  merged?: boolean;
   blocked?: boolean;
   removed?: boolean;
   closed?: unknown;
@@ -386,7 +387,11 @@ export const OWNER_ACTION_LABELS: Record<string, string>;
 export const CLI_LABELS: Record<string, string>;
 export const AWAITING_OWNER_MERGE_CHIP: string;
 
-export const api: { login(password: string): Promise<unknown> };
+export const api: {
+  login(password: string): Promise<unknown>;
+  createItem(payload: { repo: string; title: string; body: string; type: string; priority: string }): Promise<{ number: number }>;
+};
+export function showToast(message: string, tone?: string): void;
 
 export class ApiError extends Error {
   status: number;

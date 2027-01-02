@@ -468,10 +468,10 @@ test('5. Drag to allowed and refused stages, pending state, double-drop guard, e
     card.dispatchEvent(new DragEvent('dragstart', { bubbles: true, cancelable: true, dataTransfer: new DataTransfer() }));
     target.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: new DataTransfer() }));
   })()`);
-  await browser.waitFor(`document.querySelector('#confirm-title')`);
+  await browser.waitFor(`document.querySelector('dialog[data-dialog-kind="confirm"] .ta-dialog-title')`);
   const feedback = await browser.evalJs(`(async () => {
     const t0 = performance.now();
-    document.querySelector('.modal-actions .btn-primary').click();
+    document.querySelector('dialog[data-dialog-kind="confirm"] [data-dialog-confirm]').click();
     while (performance.now() - t0 < 500) {
       const card = document.querySelector('.board-card[data-number="101"]');
       const status = card && card.querySelector('[role="status"]');

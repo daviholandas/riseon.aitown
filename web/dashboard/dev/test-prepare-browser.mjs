@@ -101,8 +101,8 @@ test('3. Choices step, conflict resolution, full diff preview, and workflows per
   // Missing workflows permission shows explicit pt-BR error and GitHub App settings link.
   await postDev('/__dev/prepare-control', { missingWorkflows: true });
   await browser.evalJs(`document.querySelector('[data-focus-key="prep-open-pr"]').click()`);
-  await browser.waitFor(`document.querySelector('dialog.modal-dialog[open]')`);
-  await browser.evalJs(`document.querySelector('dialog.modal-dialog .btn-primary').click()`);
+  await browser.waitFor(`document.querySelector('dialog[data-dialog-kind="confirm"][open]')`);
+  await browser.evalJs(`document.querySelector('dialog[data-dialog-kind="confirm"] [data-dialog-confirm]').click()`);
   await browser.waitFor(`document.querySelector('#project-prepare-panel').innerText.includes('Workflows (Read and write)')`);
   await shot('prepare-05-workflows-permission.png');
 });
@@ -113,8 +113,8 @@ test('4. Open PR -> merge check -> branch rules guide -> phone width has no over
   await browser.waitFor(`document.querySelector('[data-focus-key="prep-open-pr"]')?.disabled === false`);
 
   await browser.evalJs(`document.querySelector('[data-focus-key="prep-open-pr"]').click()`);
-  await browser.waitFor(`document.querySelector('dialog.modal-dialog[open]')`);
-  await browser.evalJs(`document.querySelector('dialog.modal-dialog .btn-primary').click()`);
+  await browser.waitFor(`document.querySelector('dialog[data-dialog-kind="confirm"][open]')`);
+  await browser.evalJs(`document.querySelector('dialog[data-dialog-kind="confirm"] [data-dialog-confirm]').click()`);
   await browser.waitFor(`document.querySelector('[data-focus-key="prep-check-merge"]')`);
   await shot('prepare-06-pr-open.png');
 
