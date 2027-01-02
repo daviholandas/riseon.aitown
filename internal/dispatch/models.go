@@ -9,13 +9,13 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
-	"os"
-	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/daviholandas/riseon.aitown/internal/store"
 )
 
 const (
@@ -195,7 +195,7 @@ var (
 )
 
 type modelStore struct {
-	dir     string
+	db      *store.DB
 	mu      sync.Mutex
 	data    modelsDisk
 	warning string
@@ -203,16 +203,15 @@ type modelStore struct {
 	tests   rateGate
 }
 
-func openModelStore(dir string) *modelStore {
+func openModelStore(db *store.DB) *modelStore {
 	ms := &modelStore{
-		dir:     dir,
+		db:      db,
 		data:    modelsDisk{Roles: map[string]storedRoleModels{}},
 		refresh: rateGate{minGap: 10 * time.Second, max: 4, window: time.Minute},
 		tests:   rateGate{minGap: 5 * time.Second, max: 6, window: 2 * time.Minute},
 	}
-	path := filepath.Join(dir, modelsFileName)
-	raw, err := os.ReadFile(path)
-	if errors.Is(err, os.ErrNotExist) {
+	raw, found, err := db.Document(modelsDocument)
+	if err == nil && !found {
 		return ms
 	}
 	if err != nil {
@@ -252,34 +251,8 @@ func openModelStore(dir string) *modelStore {
 	return ms
 }
 
-func (ms *modelStore) saveLocked() error {
-	f, err := os.CreateTemp(ms.dir, ".models-")
-	if err != nil {
-		return err
-	}
-	defer os.Remove(f.Name())
-	defer f.Close()
-	if err = json.NewEncoder(f).Encode(ms.data); err != nil {
-		return err
-	}
-	if err = f.Chmod(0600); err != nil {
-		return err
-	}
-	if err = f.Sync(); err != nil {
-		return err
-	}
-	if err = f.Close(); err != nil {
-		return err
-	}
-	if err = os.Rename(f.Name(), filepath.Join(ms.dir, modelsFileName)); err != nil {
-		return err
-	}
-	d, err := os.Open(ms.dir)
-	if err != nil {
-		return err
-	}
-	defer d.Close()
-	return d.Sync()
+func (ms *modelStore) saveLocked(events ...store.Event) error {
+	return saveDocument(ms.db, modelsDocument, ms.data, events...)
 }
 
 func (ms *modelStore) pinnedForRun(role string) []ModelEntry {
@@ -301,7 +274,7 @@ func (ms *modelStore) currentLocked(role string) ([]ModelEntry, bool, int, *time
 	return slices.Clone(stored.Models), true, stored.Version, stored.ChangedAt
 }
 
-func (ms *modelStore) put(role string, entries []ModelEntry, expectedVersion int) (oldModels, newModels []ModelEntry, version int, err error) {
+func (ms *modelStore) put(role string, entries []ModelEntry, expectedVersion int, events ...store.Event) (oldModels, newModels []ModelEntry, version int, err error) {
 	if _, ok := policyForRole(role); !ok {
 		return nil, nil, 0, errUnknownRole
 	}
@@ -322,7 +295,7 @@ func (ms *modelStore) put(role string, entries []ModelEntry, expectedVersion int
 		ChangedAt: &now,
 	}
 	ms.data.Roles[role] = next
-	if err := ms.saveLocked(); err != nil {
+	if err := ms.saveLocked(events...); err != nil {
 		ms.data.Roles[role] = prev
 		return nil, nil, currentVer, err
 	}
@@ -336,7 +309,7 @@ func (ms *modelStore) put(role string, entries []ModelEntry, expectedVersion int
 	return oldModels, slices.Clone(next.Models), next.Version, nil
 }
 
-func (ms *modelStore) reset(role string, expectedVersion *int) (oldModels, newModels []ModelEntry, version int, err error) {
+func (ms *modelStore) reset(role string, expectedVersion *int, events ...store.Event) (oldModels, newModels []ModelEntry, version int, err error) {
 	policy, ok := policyForRole(role)
 	if !ok {
 		return nil, nil, 0, errUnknownRole
@@ -355,7 +328,7 @@ func (ms *modelStore) reset(role string, expectedVersion *int) (oldModels, newMo
 		ChangedAt: &now,
 	}
 	ms.data.Roles[role] = next
-	if err := ms.saveLocked(); err != nil {
+	if err := ms.saveLocked(events...); err != nil {
 		ms.data.Roles[role] = prev
 		return nil, nil, currentVer, err
 	}
@@ -780,7 +753,11 @@ func (s *Service) putRoleModels(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusBadRequest, "Informe a versão atual da configuração para salvar.")
 		return
 	}
-	_, _, _, err := s.models.put(role, req.Models, *req.Version)
+	ev := eventFromContext(r.Context(), store.Event{
+		Kind:   "models_changed",
+		Detail: eventDetail(map[string]any{"role": role, "models": formatModelChain(req.Models), "restored": false}),
+	})
+	_, _, _, err := s.models.put(role, req.Models, *req.Version, ev)
 	switch {
 	case errors.Is(err, errUnknownRole):
 		fail(w, http.StatusNotFound, "Papel não encontrado.")
@@ -831,7 +808,11 @@ func (s *Service) deleteRoleModels(w http.ResponseWriter, r *http.Request) {
 			req.Version = &v
 		}
 	}
-	_, _, _, err := s.models.reset(role, req.Version)
+	ev := eventFromContext(r.Context(), store.Event{
+		Kind:   "models_changed",
+		Detail: eventDetail(map[string]any{"role": role, "restored": true}),
+	})
+	_, _, _, err := s.models.reset(role, req.Version, ev)
 	switch {
 	case errors.Is(err, errUnknownRole):
 		fail(w, http.StatusNotFound, "Papel não encontrado.")

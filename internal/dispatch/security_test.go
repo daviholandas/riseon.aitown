@@ -347,7 +347,7 @@ func TestLegacyStateWithoutTokenSplitLoads(t *testing.T) {
 	if err != nil {
 		t.Fatalf("openState failed on legacy state: %v", err)
 	}
-	defer sf.lock.Close()
+	defer sf.close()
 	run := sf.data.Items["octo-org/example#12"].Runs[0]
 	if run.InputTokens != 500 || run.OutputTokens != 50 || run.FreshInputTokens != 0 || run.CachedInputTokens != 0 || run.Warning != nil {
 		t.Fatalf("unexpected legacy run load: %+v", run)

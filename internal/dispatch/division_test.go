@@ -444,20 +444,8 @@ func TestDivisionFallbackStaysInsideListEverywhere(t *testing.T) {
 	if err := f.s.save(); err != nil {
 		t.Fatal(err)
 	}
-	copyDir := t.TempDir()
-	saved, err := os.ReadFile(filepath.Join(f.s.state.dir, "dispatcher.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(copyDir, "dispatcher.json"), saved, 0600); err != nil {
-		t.Fatal(err)
-	}
-	reloaded, err := openState(copyDir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer reloaded.lock.Close()
-	rr := reloaded.data.Items[key(testRepo, 12)]
+	reloaded := savedState(t, f.s.state)
+	rr := reloaded.Items[key(testRepo, 12)]
 	f.s.mu.Lock()
 	afterRestart := f.s.chainFor(rr.Plan.Parts[0].Work, "engineer")
 	f.s.mu.Unlock()
@@ -602,7 +590,7 @@ func TestDivisionOlderStateAndIssueLoad(t *testing.T) {
 	if err != nil {
 		t.Fatalf("older state failed to load: %v", err)
 	}
-	defer st.lock.Close()
+	defer st.close()
 	r := st.data.Items["octo-org/example#12"]
 	if r.Division != nil || r.divisionMode() != board.DivisionLead {
 		t.Fatalf("unexpected division default: %+v", r.Division)
@@ -807,15 +795,10 @@ func TestDivisionAndPartAgentFailedCallsLeaveNoHalfChange(t *testing.T) {
 	}
 
 	// 3. putDivision and createItem with failed save() leave nothing in memory.
-	if os.Geteuid() == 0 {
-		t.Skip("chmod 0500 does not prevent root writes")
-	}
 	eventsBefore := len(f2.record12().DivisionEvents)
-	stateDir := f2.s.state.dir
-	if err := os.Chmod(stateDir, 0500); err != nil {
+	if err := f2.s.state.db.Close(); err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = os.Chmod(stateDir, 0700) }()
 	if w := apiRaw(f2, "PUT", "/api/v1/items/"+testRepo+"/12/division", `{"mode":"single"}`); w.Code != 503 {
 		t.Fatalf("expected 503 on save failure, got %d: %s", w.Code, w.Body)
 	}
@@ -856,26 +839,14 @@ func TestPartAgentCrashBetweenPatchAndSaveRecovers(t *testing.T) {
 	}
 
 	// Simulate restart: reload state from disk. PlanDigest is still old, PendingPlanDigest is new.
-	copyDir := t.TempDir()
-	saved, err := os.ReadFile(filepath.Join(f.s.state.dir, "dispatcher.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(copyDir, "dispatcher.json"), saved, 0600); err != nil {
-		t.Fatal(err)
-	}
-	reloaded, err := openState(copyDir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer reloaded.lock.Close()
-	rec := reloaded.data.Items[key(testRepo, 12)]
+	reloaded := savedState(t, f.s.state)
+	rec := reloaded.Items[key(testRepo, 12)]
 	if rec.PlanDigest != oldDigest || rec.PendingPlanDigest != newDigest {
 		t.Fatalf("unexpected crash state: plan=%q pending=%q want old=%q new=%q", rec.PlanDigest, rec.PendingPlanDigest, oldDigest, newDigest)
 	}
 	// Replace live state in memory with the reloaded disk state, approve new content, and tick.
 	f.s.mu.Lock()
-	f.s.state.data = reloaded.data
+	f.s.state.data = reloaded
 	f.s.mu.Unlock()
 	f.ticks(1)
 	d := f.detail(t)

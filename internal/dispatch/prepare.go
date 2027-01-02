@@ -6,14 +6,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/daviholandas/riseon.aitown/internal/board"
+	"github.com/daviholandas/riseon.aitown/internal/store"
 )
 
 const (
@@ -315,95 +314,74 @@ type preparationsDisk struct {
 }
 
 type prepareStore struct {
-	dir     string
+	db      *store.DB
 	mu      sync.Mutex
 	opening map[string]bool // in-flight OpenPreparationPR per repo
 	data    preparationsDisk
 }
 
-func openPrepareStore(dir string) (*prepareStore, error) {
+func openPrepareStore(db *store.DB) (*prepareStore, error) {
 	ps := &prepareStore{
-		dir:     dir,
+		db:      db,
 		opening: map[string]bool{},
 		data: preparationsDisk{
 			Version: preparationsFileVersion,
 			Records: []*PrepareRecord{},
 		},
 	}
-	path := filepath.Join(dir, preparationsFileName)
-	raw, err := os.ReadFile(path)
-	if errors.Is(err, os.ErrNotExist) {
+	raw, found, err := db.Document(preparationsDocument)
+	if err != nil {
+		return nil, fmt.Errorf("could not read the preparations: %w", err)
+	}
+	if !found {
 		return ps, nil
 	}
-	if err != nil {
-		return nil, fmt.Errorf("could not read %s: %w", preparationsFileName, err)
+	if ps.data, err = parsePreparations(raw); err != nil {
+		return nil, err
 	}
+	return ps, nil
+}
+
+func parsePreparations(raw []byte) (preparationsDisk, error) {
 	if len(raw) > maxPreparationsFileSize {
-		return nil, fmt.Errorf("invalid %s: file exceeds size limit", preparationsFileName)
+		return preparationsDisk{}, fmt.Errorf("invalid %s: file exceeds size limit", preparationsFileName)
 	}
 	var loaded preparationsDisk
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&loaded); err != nil {
-		return nil, fmt.Errorf("corrupt %s: %w", preparationsFileName, err)
+		return preparationsDisk{}, fmt.Errorf("corrupt %s: %w", preparationsFileName, err)
 	}
 	if err := dec.Decode(new(any)); err != io.EOF {
-		return nil, fmt.Errorf("corrupt %s: trailing data", preparationsFileName)
+		return preparationsDisk{}, fmt.Errorf("corrupt %s: trailing data", preparationsFileName)
 	}
 	if loaded.Version != preparationsFileVersion || loaded.Records == nil {
-		return nil, fmt.Errorf("invalid %s: unexpected format or version", preparationsFileName)
+		return preparationsDisk{}, fmt.Errorf("invalid %s: unexpected format or version", preparationsFileName)
 	}
 	seenID := map[string]bool{}
 	seenOpenRepo := map[string]bool{}
 	for _, r := range loaded.Records {
 		if r == nil || r.ID == "" || !validRepo(r.Repo) {
-			return nil, fmt.Errorf("invalid %s: malformed record", preparationsFileName)
+			return preparationsDisk{}, fmt.Errorf("invalid %s: malformed record", preparationsFileName)
 		}
 		if seenID[r.ID] {
-			return nil, fmt.Errorf("invalid %s: duplicate id %s", preparationsFileName, r.ID)
+			return preparationsDisk{}, fmt.Errorf("invalid %s: duplicate id %s", preparationsFileName, r.ID)
 		}
 		seenID[r.ID] = true
 		if isOpenPreparationState(r.State) {
 			if seenOpenRepo[r.Repo] {
-				return nil, fmt.Errorf("invalid %s: multiple open preparations for %s", preparationsFileName, r.Repo)
+				return preparationsDisk{}, fmt.Errorf("invalid %s: multiple open preparations for %s", preparationsFileName, r.Repo)
 			}
 			seenOpenRepo[r.Repo] = true
 		}
 	}
-	ps.data = loaded
-	return ps, nil
+	return loaded, nil
 }
 
-func (ps *prepareStore) saveLocked() error {
+func (ps *prepareStore) saveLocked(events ...store.Event) error {
 	ps.pruneLocked()
 	ps.data.UpdatedAt = utcNow()
-	f, err := os.CreateTemp(ps.dir, ".preparations-")
-	if err != nil {
-		return err
-	}
-	defer os.Remove(f.Name())
-	defer f.Close()
-	if err = json.NewEncoder(f).Encode(ps.data); err != nil {
-		return err
-	}
-	if err = f.Chmod(0600); err != nil {
-		return err
-	}
-	if err = f.Sync(); err != nil {
-		return err
-	}
-	if err = f.Close(); err != nil {
-		return err
-	}
-	if err = os.Rename(f.Name(), filepath.Join(ps.dir, preparationsFileName)); err != nil {
-		return err
-	}
-	d, err := os.Open(ps.dir)
-	if err != nil {
-		return err
-	}
-	defer d.Close()
-	return d.Sync()
+	return saveDocument(ps.db, preparationsDocument, ps.data, events...)
 }
 
 func (ps *prepareStore) pruneLocked() {

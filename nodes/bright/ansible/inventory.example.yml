@@ -76,8 +76,8 @@ all:
           # hermes, dispatcher, sandbox-broker, sandbox-egress-proxy, sandbox-base, credential-gateway and, when
           # bright_agents_enabled is true, agent-runtime, agent-claude, agent-codex, agent-pi (and agent-agy when
           # bright_agy_enabled is true)
-          # projects is imported once into projects.json on the first start. Afterwards the dashboard
-          # (and projects.json in dispatcher-state) is the source of truth; re-running the installer
+          # projects is imported once into the factory database (factory.db) on the first start. Afterwards
+          # the dashboard (and factory.db in dispatcher-state) is the source of truth; re-running the installer
           # does not resurrect disconnected projects or remove projects connected from the dashboard.
           bright_dispatcher_config:
             owner: octocat

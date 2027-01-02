@@ -6,6 +6,8 @@ import (
 	"net/http"
 	"slices"
 	"time"
+
+	"github.com/daviholandas/riseon.aitown/internal/store"
 )
 
 // The Agentes screen. It shows the CLIs, their logins and the order of each role, and tests a choice. It never
@@ -205,7 +207,7 @@ func (s *Service) putRoleAgents(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	s.saveRoleAgents(w, role, entries, goodAt, req.Version)
+	s.saveRoleAgents(w, r, role, entries, goodAt, req.Version)
 }
 
 func (s *Service) deleteRoleAgents(w http.ResponseWriter, r *http.Request) {
@@ -219,15 +221,19 @@ func (s *Service) deleteRoleAgents(w http.ResponseWriter, r *http.Request) {
 	if !readJSON(w, r, &req) {
 		return
 	}
-	s.saveRoleAgents(w, role, nil, nil, req.Version)
+	s.saveRoleAgents(w, r, role, nil, nil, req.Version)
 }
 
-func (s *Service) saveRoleAgents(w http.ResponseWriter, role string, entries []AgentEntry, goodAt []*[]string, version *int) {
+func (s *Service) saveRoleAgents(w http.ResponseWriter, r *http.Request, role string, entries []AgentEntry, goodAt []*[]string, version *int) {
 	if version == nil {
 		fail(w, http.StatusBadRequest, "Informe a versão atual da configuração para salvar.")
 		return
 	}
-	switch err := s.choices.setMerged(role, entries, goodAt, *version, s.models); {
+	ev := eventFromContext(r.Context(), store.Event{
+		Kind:   "agents_changed",
+		Detail: eventDetail(map[string]any{"role": role, "entries": formatAgentChain(entries), "restored": len(entries) == 0}),
+	})
+	switch err := s.choices.setMerged(role, entries, goodAt, *version, s.models, ev); {
 	case errors.Is(err, errVersionConflict):
 		fail(w, http.StatusConflict, "Os agentes deste papel foram alterados em outra aba ou sessão. Atualize a tela antes de salvar.")
 	case err != nil:

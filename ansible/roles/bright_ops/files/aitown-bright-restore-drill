@@ -53,7 +53,10 @@ while IFS= read -r -d '' f; do
   files=$((files + 1))
   if [[ "$(head -c 15 "$f" 2>/dev/null)" == "$SQLITE_MAGIC" ]]; then
     dbs=$((dbs + 1))
-    res=$(sqlite3 "file:$f?mode=ro" 'PRAGMA integrity_check;' 2>&1 || true)
+    # Avoid creating -wal/-shm beside a clean WAL snapshot when opening read-only.
+    uri="file:$f?mode=ro"
+    [[ -e "${f}-wal" ]] || uri="${uri}&immutable=1"
+    res=$(sqlite3 "$uri" 'PRAGMA integrity_check;' 2>&1 || true)
     if [[ "$res" == "ok" ]]; then
       echo "  ok   ${f#"$RESTORE"/}"
     else
@@ -69,6 +72,30 @@ echo "==> restored $files files, $dbs SQLite databases, $failed failed integrity
 # The Tailnet control-plane database must be part of every snapshot.
 [[ -n "$(find "$RESTORE" -path '*headscale-data*' -type f \( -name '*.sqlite' -o -name '*.db' \) -print -quit)" ]] \
   || { echo "DRILL FAILED: headscale database missing from the snapshot" >&2; exit 1; }
+# Once the dispatcher moved its state to factory.db, dispatcher.json is a notice and factory.db must be present and imported.
+while IFS= read -r -d '' ddir; do
+  djson="$ddir/dispatcher.json"
+  [[ -f "$djson" && ! -L "$djson" ]] || continue
+  if [[ "$(head -c 256 "$djson" | tr -d '[:space:]\000')" == '{"moved_to":"factory.db"}' ]]; then
+    fdb="$ddir/factory.db"
+    if [[ ! -f "$fdb" || -L "$fdb" || ! -s "$fdb" ]]; then
+      echo "DRILL FAILED: dispatcher-state/dispatcher.json marks moved_to factory.db, but factory.db is missing or empty" >&2
+      exit 1
+    fi
+    if [[ "$(head -c 15 "$fdb" 2>/dev/null)" != "$SQLITE_MAGIC" ]]; then
+      echo "DRILL FAILED: dispatcher-state/factory.db is not a valid SQLite database" >&2
+      exit 1
+    fi
+    uri="file:$fdb?mode=ro"
+    [[ -e "${fdb}-wal" ]] || uri="${uri}&immutable=1"
+    imported=$(sqlite3 "$uri" "SELECT 1 FROM meta WHERE name = 'imported';" 2>&1 || true)
+    if [[ "$imported" != "1" ]]; then
+      echo "DRILL FAILED: dispatcher-state/factory.db is missing the meta.imported row ($imported)" >&2
+      exit 1
+    fi
+    echo "  ok   ${fdb#"$RESTORE"/} (meta.imported)"
+  fi
+done < <(find "$RESTORE" -path '*/volumes/dispatcher-state' -type d -print0)
 
 now=$(date +%s)
 tmp=$(mktemp "$TEXTFILE/.aitown_backup_drill_bright.XXXXXX")

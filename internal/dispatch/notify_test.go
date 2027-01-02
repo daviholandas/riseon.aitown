@@ -722,7 +722,7 @@ func TestNotifyOldStateFileAndRestartMidQueue(t *testing.T) {
 	if err := st.save(); err != nil {
 		t.Fatal(err)
 	}
-	_ = st.lock.Close()
+	_ = st.close()
 
 	// Re-open and drain with sender.
 	f, notes, mu := newNotifyFixture(t, nil)
