@@ -11,7 +11,7 @@ O projeto é de código aberto e está adotando uma identidade visual mais rica 
 ## Decisão
 
 - O painel passa a usar **React 19**, **TypeScript** e **Vite**, com o código novo em `web/dashboard/src/`. O build gera arquivos estáticos em `web/dashboard/dist/`, servidos pelo despachante com compressão gzip (`internal/dispatch/static.go`).
-- As telas atuais continuam em `web/dashboard/js/` e são montadas por uma ponte pequena (`src/bridge/LegacyView.tsx`), para que a branch principal continue publicável enquanto as telas migram uma por uma. A ponte e `js/app/` serão removidos quando a última tela virar componente React.
+- As telas migraram uma por uma, com uma ponte pequena que montava as antigas, para que a branch principal continuasse publicável. A última migrou na #170, e a ponte, as telas em DOM e a folha de estilos antiga foram removidas. `web/dashboard/js/` guarda o que não tem tela: o cliente da API, o estado, as ações, as atualizações ao vivo e os textos dos valores do servidor. Ele não monta DOM, exceto o renderizador seguro de Markdown.
 - A política estrita de Content-Security-Policy do despachante não muda: sem scripts ou estilos inline, sem prop `style` em JSX, sem `dangerouslySetInnerHTML`, sem CDNs e sem URLs `data:` (`assetsInlineLimit: 0`).
 - As fontes são auto-hospedadas via `@fontsource` (Space Grotesk 600/700, Plus Jakarta Sans 400/500/600 e JetBrains Mono 500/600; apenas `latin` e `latin-ext`).
 - Os textos visíveis dos novos componentes ficam em `src/i18n/pt-BR.ts` atrás de um auxiliar tipado `t()`, pronto para um segundo catálogo de idioma sem adicionar biblioteca de i18n.
@@ -41,4 +41,4 @@ Sair de zero dependências para um build npm introduz riscos de cadeia de suprim
 
 - Quem roda `make dashboard-test` precisa do Node (versão fixada em `.mise.toml`) e do Chromium/Chrome; o Makefile executa `npm ci --ignore-scripts` apenas quando `package.json` ou `package-lock.json` mudam.
 - O despachante serve arquivos com hash com cache imutável e revalida `index.html` e `manifest.webmanifest`. Formatos já comprimidos (`woff2`, `png`) nunca recebem gzip, e `/api` e `/api/v1/stream` nunca são comprimidos nem colocados em buffer.
-- O bundle inicial é maior do que os arquivos JS antigos (462 kB bruto / 137 kB em gzip, incluindo React e as telas legadas). Migrar as demais telas e dividir rotas depois reduzirá o código carregado no primeiro acesso.
+- O bundle é maior do que os arquivos JS antigos: 571 kB bruto / 164 kB em gzip, com todas as telas. Dividi-lo por rota reduziria o código carregado no primeiro acesso, e isso ainda não foi feito.

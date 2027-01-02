@@ -393,9 +393,9 @@ test('Runs: traces, filters, diagnostics, old run, endpoint error, retry, warnin
   // 7. Endpoint error + retry (#407).
   await openSection('#item/octo-org/example/407', 'runs', '[data-run-id="run-407-1"] .run-details-summary');
   await browser.evalJs(`document.querySelector('[data-run-id="run-407-1"] .run-details-summary').click()`);
-  await browser.waitFor(`document.querySelector('.run-trace-body .state-error')`);
+  await browser.waitFor(`document.querySelector('.run-trace-body .run-note-crit')`);
   await post('/__dev/set-trace-error', { key: 'octo-org/example#407:run-407-1', clear: true });
-  await browser.evalJs(`document.querySelector('.run-trace-body .state-error button').click()`);
+  await browser.evalJs(`document.querySelector('.run-trace-body .run-note-crit button').click()`);
   await browser.waitFor(`document.querySelector('.run-trace-body')?.innerText.includes('Esta execução é anterior ao histórico detalhado.')`);
 
   // 8. Pull-request warning & cache token split ONLY inside details (#53).

@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added (metrics and factory health screens, #170)
+- **Métricas:** period and project, autonomy, nine indicators, recent tasks with where their time went, tokens by agent, daily limits, time by stage and both servers. Each chart has its values in text, and what is not known is "sem dados", never zero.
+- **Saúde:** what waits for the owner, open problems, the investigations of the Housekeeper and what was repaired alone. An unknown state is never shown as healthy.
+- **Dialogs and toasts** are React components. A toast stays visible and is announced above an open dialog, and waits while it has the pointer or the focus.
+
+### Removed
+- The bridge, the former DOM views and the former stylesheet of the dashboard (ADR-0018). Every screen is a React component.
+
 ### Added (agents and projects screens, #169)
 - **Agentes:** the state of each CLI with its login, and the order of each team (engineering, Lead, review, Housekeeper). A member changes place by drag, touch, keyboard or arrows. Each member or the whole chain can be tested before saving, and only a model that is not known to work asks for confirmation. A draft survives navigation and a conflict with another session.
 - **Projetos:** the connected projects and the preparation of a repository in five steps (diagnosis, choices, pull request, connection, ready) in the same list. A failed preparation stays there until it is closed.
