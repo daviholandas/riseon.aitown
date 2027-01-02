@@ -296,7 +296,14 @@ func (s *Service) checkLeadPlanLocked(r *record, o leadOutput) []board.RunProble
 	for i, p := range o.Plan.Parts {
 		budgets[i] = p.TokenBudget
 	}
-	return checkBudgets(budgets, s.cfg.TaskTokenLimit-r.taskTokens(s.cfg.RunTokenReserve))
+	if problems := checkBudgets(budgets, s.cfg.TaskTokenLimit-r.taskTokens(s.cfg.RunTokenReserve)); len(problems) > 0 {
+		return problems
+	}
+	sensitive := o.Sensitive || r.isSensitive()
+	if problems := s.checkReviewersLocked(r, s.plannedAuthorsLocked(r, o.Plan.Parts, sensitive), sensitive); len(problems) > 0 && s.someEngineerPassesLocked(r, sensitive) {
+		return problems
+	}
+	return nil
 }
 
 // dividesWork reports a plan that changes the flow: one part is the work of one agent.

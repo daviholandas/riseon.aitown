@@ -28,6 +28,7 @@ type record struct {
 	DraftUnsupported    bool `json:"DraftUnsupported,omitempty"`
 	ReviewedHead        string
 	Review              string
+	HeadReviews         []headReview `json:",omitempty"`
 	Revision            int
 	RevisionHead        string
 	RevisionRefunded    bool
@@ -64,13 +65,14 @@ type record struct {
 	SandboxMemoryMB     int          `json:",omitempty"` // raised after a sandbox of this task ran out of memory
 
 	// Agent runtime (agents_work.go).
-	AgentQueue   []agentWork             `json:",omitempty"`
-	AgentChains  map[string][]AgentEntry `json:",omitempty"` // by role: the configuration the item started with
-	AgentChanges map[string]int          `json:",omitempty"` // by stage
-	TokenBase    int64                   `json:",omitempty"`
-	Authors      []string                `json:",omitempty"` // companies behind the work saved on the branch
-	Replans      int                     `json:",omitempty"`
-	ReplanNote   string                  `json:",omitempty"` // set while the Lead has to plan again
+	AgentQueue   []agentWork                    `json:",omitempty"`
+	AgentChains  map[string][]AgentEntry        `json:",omitempty"` // by role: the configuration the item started with
+	AgentGoodAt  map[string]map[string][]string `json:",omitempty"` // by role and entryKey: pinned good_at labels
+	AgentChanges map[string]int                 `json:",omitempty"` // by stage
+	TokenBase    int64                          `json:",omitempty"`
+	Authors      []string                       `json:",omitempty"` // companies behind the work saved on the branch
+	Replans      int                            `json:",omitempty"`
+	ReplanNote   string                         `json:",omitempty"` // set while the Lead has to plan again
 
 	// The plan of the task (docs/v2/orchestration.md): PlanDigest names the block the factory wrote in the
 	// specification. PendingPlanDigest is saved before putPartAgent patches GitHub so a restart accepts it.
@@ -140,8 +142,21 @@ func (r *record) acknowledge(keys []string) {
 	}
 }
 
+type headReview struct {
+	Head     string `json:"head"`
+	Kind     string `json:"kind"`
+	Decision string `json:"decision"`
+	RunID    string `json:"run_id,omitempty"`
+	CLI      string `json:"cli,omitempty"`
+	Provider string `json:"provider,omitempty"`
+	Model    string `json:"model,omitempty"`
+	Summary  string `json:"summary,omitempty"`
+	Findings string `json:"findings,omitempty"`
+}
+
 type formatCorrection struct {
 	Role       string
+	ReviewKind string `json:",omitempty"`
 	Base       string
 	Parent     string
 	Digest     string
@@ -153,6 +168,7 @@ type formatCorrection struct {
 type execution struct {
 	ID               string
 	Role             string
+	ReviewKind       string `json:",omitempty"`
 	Phase            string
 	Base             string
 	Parent           string

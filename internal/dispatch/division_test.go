@@ -775,7 +775,7 @@ func TestDivisionAndPartAgentFailedCallsLeaveNoHalfChange(t *testing.T) {
 		t.Fatalf("half change left in memory after 502: div=%+v events=%+v digest=%q leadDone=%v note=%q", r.Division, r.DivisionEvents, r.ReadyDigest, r.LeadDone, r.ReplanNote)
 	}
 
-	// 2. putPartAgent with GitHub 502 on PATCH leaves PlanDigest, PendingPlanDigest, and events untouched.
+	// 2. putPartAgent with GitHub 502 on PATCH leaves PlanDigest and events untouched.
 	f2 := newAgentFixture(t)
 	refining(f2.fixture)
 	f2.agents.script(cliHermes, step{summary: planSummary(testPart("a"), testPart("b"))})
@@ -794,14 +794,23 @@ func TestDivisionAndPartAgentFailedCallsLeaveNoHalfChange(t *testing.T) {
 		t.Fatalf("expected 502 on PATCH failure, got %d: %s", w.Code, w.Body)
 	}
 	r2 := f2.record12()
-	if r2.PlanDigest != oldDigest || r2.PendingPlanDigest != "" || len(r2.DivisionEvents) != 0 {
+	if r2.PlanDigest != oldDigest || len(r2.DivisionEvents) != 0 {
 		t.Fatalf("half change after part agent 502: plan=%q pending=%q events=%+v", r2.PlanDigest, r2.PendingPlanDigest, r2.DivisionEvents)
+	}
+	// GitHub kept the old plan, so the next change starts from it and the pending digest is dropped.
+	f2.s.g.client.Transport = base2
+	if w := apiRaw(f2, "PUT", "/api/v1/items/"+testRepo+"/12/parts/a/agent", "null"); w.Code != 200 {
+		t.Fatalf("part agent after the failure: %d %s", w.Code, w.Body)
+	}
+	if r2.PlanDigest != oldDigest || r2.PendingPlanDigest != "" {
+		t.Fatalf("pending digest not dropped: plan=%q pending=%q", r2.PlanDigest, r2.PendingPlanDigest)
 	}
 
 	// 3. putDivision and createItem with failed save() leave nothing in memory.
 	if os.Geteuid() == 0 {
 		t.Skip("chmod 0500 does not prevent root writes")
 	}
+	eventsBefore := len(f2.record12().DivisionEvents)
 	stateDir := f2.s.state.dir
 	if err := os.Chmod(stateDir, 0500); err != nil {
 		t.Fatal(err)
@@ -810,7 +819,7 @@ func TestDivisionAndPartAgentFailedCallsLeaveNoHalfChange(t *testing.T) {
 	if w := apiRaw(f2, "PUT", "/api/v1/items/"+testRepo+"/12/division", `{"mode":"single"}`); w.Code != 503 {
 		t.Fatalf("expected 503 on save failure, got %d: %s", w.Code, w.Body)
 	}
-	if f2.record12().Division != nil || len(f2.record12().DivisionEvents) != 0 || !f2.record12().LeadDone {
+	if f2.record12().Division != nil || len(f2.record12().DivisionEvents) != eventsBefore || !f2.record12().LeadDone {
 		t.Fatalf("putDivision save failure left memory mutated: %+v %+v %v", f2.record12().Division, f2.record12().DivisionEvents, f2.record12().LeadDone)
 	}
 	if w := apiRaw(f2, "POST", "/api/v1/items", `{"repo":"`+testRepo+`","title":"Unsaved","body":"b","type":"feature","priority":"medium","division":{"mode":"single"}}`); w.Code != 503 {
@@ -985,17 +994,5 @@ func TestDivisionAndPartAgentReviewerCheckTable(t *testing.T) {
 				t.Fatal("expected refusal")
 			}
 		})
-	}
-
-	// Whole-plan check for putPartAgent: part a = claude, part b = codex leaves only google (1 < 2 for sensitive).
-	pa, pb := testPart("a"), testPart("b")
-	pa.Agent = &board.Agent{CLI: cliClaude, Provider: "anthropic", Model: "claude-sonnet-5-6"}
-	pb.Agent = &board.Agent{CLI: cliCodex, Provider: "openai", Model: "gpt-6.2-sol"}
-	if probs := fakeCheck(planAuthors(planSpec{Parts: []board.PartSpec{pa, pb}}), true); len(probs) == 0 {
-		t.Fatal("whole-plan check should refuse claude + codex when sensitive needs 2 reviewers")
-	}
-	pb.Agent = &board.Agent{CLI: cliClaude, Provider: "anthropic", Model: "claude-sonnet-5-6"}
-	if probs := fakeCheck(planAuthors(planSpec{Parts: []board.PartSpec{pa, pb}}), true); len(probs) > 0 {
-		t.Fatalf("whole-plan check should allow claude + claude: %+v", probs)
 	}
 }

@@ -751,7 +751,7 @@ func TestProjectsPauseResumeDisconnectAndRestartPersistence(t *testing.T) {
 
 	// beginExecution must return nil without starting anything while paused
 	s.mu.Lock()
-	err = s.beginExecution(context.Background(), card{repo: repoA.fullName}, s.record(repoA.fullName, 8), "lead", "d", "main", "prompt", nil)
+	err = s.begin(context.Background(), card{repo: repoA.fullName}, s.record(repoA.fullName, 8), "lead", "", "d", "main", "prompt", nil)
 	active8 := s.record(repoA.fullName, 8).Active
 	s.mu.Unlock()
 	if err != nil || active8 != nil {

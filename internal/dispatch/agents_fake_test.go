@@ -269,6 +269,7 @@ func (f *agentFixture) restart(t *testing.T) {
 	// The runtime is configured before New reads the state.
 	f.start(t)
 	f.connect()
+	f.s.refreshCLIs(context.Background())
 	f.cookie = loginFixture(t, f.fixture)
 }
 
@@ -375,5 +376,6 @@ func (f *agentFixture) connectServers(t *testing.T) {
 	t.Cleanup(f.hermesServer.Close)
 	t.Cleanup(f.runtimeServer.Close)
 	f.connect()
+	f.s.refreshCLIs(context.Background())
 	f.cookie = loginFixture(t, f.fixture)
 }

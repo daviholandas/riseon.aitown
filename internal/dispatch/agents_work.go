@@ -109,7 +109,7 @@ func (r *record) agentWait(stage string) (agentWork, bool) {
 // restartAgents forgets the choices and counters after the owner decided that the item goes on. The next run
 // takes the configuration of that moment. An infrastructure failure keeps its agent.
 func (r *record) restartAgents(reserve int64) {
-	r.AgentChains, r.AgentChanges, r.Replans = nil, nil, 0
+	r.AgentChains, r.AgentGoodAt, r.AgentChanges, r.Replans = nil, nil, nil, 0
 	r.TokenBase += r.taskTokens(reserve)
 	var keep []agentWork
 	for _, w := range r.AgentQueue {
@@ -197,19 +197,41 @@ type agentChoice struct {
 // chooseLocked takes the first agent of the configuration that can do the work now. The one being retried comes
 // first. A CLI whose quota returned is simply eligible again, in its place.
 func (s *Service) chooseLocked(r *record, w agentWork, chain []AgentEntry) agentChoice {
-	var authors []string
+	return s.chooseForLocked(r, w, chain, r.isSensitive(), "")
+}
+
+func (s *Service) chooseForLocked(r *record, w agentWork, chain []AgentEntry, sensitive bool, reviewKind string) agentChoice {
+	var authors, otherReviewers []string
 	if w.Role == "reviewer" {
 		authors = r.authorVendors()
+		if r != nil {
+			otherReviewers = r.otherReviewerVendors(r.Head, reviewKind)
+		}
 	}
 	failed := 0
 	unusable := func(e AgentEntry) string {
 		if slices.Contains(w.Failed, e) {
 			return "já falhou nesta etapa"
 		}
-		if sharesVendor(vendors(e.Provider, e.Model), authors) {
-			return "é do mesmo provedor de quem escreveu a mudança"
+		if w.Role == "reviewer" {
+			ev := vendors(e.Provider, e.Model)
+			if sharesVendor(ev, authors) {
+				return "é do mesmo provedor de quem escreveu a mudança"
+			}
+			if sharesVendor(ev, otherReviewers) {
+				return "é do mesmo provedor do primeiro revisor"
+			}
 		}
-		return s.unusableLocked(e)
+		if why := s.unusableLocked(e); why != "" {
+			return why
+		}
+		if w.Role == "engineer" {
+			authors := append(s.teamAuthorsLocked(r, r.own, nil, nil, nil, sensitive), e)
+			if problems := s.checkReviewersLocked(r, authors, sensitive); len(problems) > 0 {
+				return problems[0].Problem
+			}
+		}
+		return ""
 	}
 	if w.Retry && w.From != nil && slices.Contains(chain, *w.From) && unusable(*w.From) == "" {
 		return agentChoice{entry: *w.From, ok: true}
@@ -232,6 +254,10 @@ func (s *Service) chooseLocked(r *record, w agentWork, chain []AgentEntry) agent
 // planAgent picks the agent of the next run of a role. It returns nil when there is no run to start now: the
 // work waits, or the item was blocked for the owner.
 func (s *Service) planAgent(ctx context.Context, c card, r *record, role string) (*agentWork, error) {
+	return s.planAgentFor(ctx, c, r, role, "")
+}
+
+func (s *Service) planAgentFor(ctx context.Context, c card, r *record, role, reviewKind string) (*agentWork, error) {
 	w := r.workFor(role)
 	if w.NotBefore.After(utcNow()) {
 		return nil, nil
@@ -240,16 +266,14 @@ func (s *Service) planAgent(ctx context.Context, c card, r *record, role string)
 		return nil, s.block(ctx, c, r, s.taskTokensReason())
 	}
 	chain := s.chainFor(r, role)
-	if len(chain) == 0 && role == "engineer" && r.task().Division != nil && len(r.task().Division.Agents) > 0 {
-		return nil, s.waitForAgent(c, r, w, "Nenhum dos agentes escolhidos para esta tarefa está na equipe configurada.")
-	}
-	choice := s.chooseLocked(r, w, chain)
+	choice := s.chooseForLocked(r, w, chain, c.item.Sensitive, reviewKind)
 	// A card that waits takes the configuration the owner saved while it waited.
 	if !choice.ok && len(r.AgentChains[role]) > 0 && !w.WaitingSince.IsZero() {
 		current := s.choices.current(role, s.models)
 		if current.ChangedAt != nil && current.ChangedAt.After(w.WaitingSince) {
-			if again := s.chooseLocked(r, w, s.filterEntriesByDivision(r, role, current.Entries)); again.ok {
+			if again := s.chooseForLocked(r, w, s.filterEntriesByDivision(r, role, current.Entries), c.item.Sensitive, reviewKind); again.ok {
 				delete(r.AgentChains, role)
+				delete(r.AgentGoodAt, role)
 				choice = again
 			}
 		}
@@ -258,7 +282,11 @@ func (s *Service) planAgent(ctx context.Context, c card, r *record, role string)
 		return nil, s.block(ctx, c, r, reasonNoAgentLeft)
 	}
 	if !choice.ok {
-		return nil, s.waitForAgent(c, r, w, strings.Join(choice.reasons, "; "))
+		why := strings.Join(choice.reasons, "; ")
+		if len(chain) == 0 {
+			why = "Nenhum dos agentes escolhidos para esta tarefa está na equipe configurada."
+		}
+		return nil, s.waitForAgent(c, r, w, why)
 	}
 	if w.From != nil && *w.From != choice.entry && r.AgentChanges[w.Stage] >= s.cfg.AgentChangeLimit {
 		return nil, s.block(ctx, c, r, fmt.Sprintf("%s (%d; agent_change_limit na configuração).", reasonAgentChanges, s.cfg.AgentChangeLimit))

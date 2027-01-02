@@ -165,6 +165,10 @@ func (s *Service) applyLeadAction(ctx context.Context, c card, r *record, a *boa
 		if p.Agent != nil && *p.Agent == agent {
 			return "A parte já é desse agente.", false
 		}
+		sensitive := r.isSensitive()
+		if problems := s.checkReviewersLocked(r, s.teamAuthorsLocked(r, nil, p, &agent, nil, sensitive), sensitive); len(problems) > 0 {
+			return problems[0].Problem, false
+		}
 		p.prefer(agent, s.chainFor(r, "engineer"))
 		p.Work.AgentQueue = nil
 		p.Decision = "Agente trocado pelo Lead."
@@ -253,6 +257,10 @@ func (s *Service) addParts(r *record, replaced *planPart, specs []board.PartSpec
 	}
 	if problems := checkBudgets(budgets, s.cfg.TaskTokenLimit-r.taskTokens(s.cfg.RunTokenReserve)); len(problems) > 0 {
 		return "As partes novas não cabem nos tokens que restam à tarefa."
+	}
+	sensitive := r.isSensitive()
+	if problems := s.checkReviewersLocked(r, s.teamAuthorsLocked(r, replaced, nil, nil, whole[len(whole)-len(specs):], sensitive), sensitive); len(problems) > 0 {
+		return problems[0].Problem
 	}
 	checked := whole[len(whole)-len(specs):]
 	for _, p := range r.Plan.Parts {

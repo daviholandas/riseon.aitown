@@ -219,24 +219,6 @@ func checkDivisionReviewers(entries []AgentEntry, sensitive bool, check func([]A
 	return first
 }
 
-// planAuthors lists the distinct named agents across every part of a plan.
-func planAuthors(plan planSpec) []AgentEntry {
-	var authors []AgentEntry
-	for _, p := range plan.Parts {
-		if p.Agent == nil {
-			continue
-		}
-		e, err := partAgent(*p.Agent)
-		if err != nil {
-			continue
-		}
-		if !slices.ContainsFunc(authors, func(a AgentEntry) bool { return sameAgentEntry(a, e) }) {
-			authors = append(authors, e)
-		}
-	}
-	return authors
-}
-
 // divisionAnswerNeedsRerunLocked reports whether a Lead answer produced under an older division choice does not
 // satisfy the owner's new choice and should be planned again without counting a failure or format correction.
 func (s *Service) divisionAnswerNeedsRerunLocked(r *record, o leadOutput) bool {
@@ -702,7 +684,7 @@ func (s *Service) putPartAgent(w http.ResponseWriter, r *http.Request) {
 			}
 			chosen := team[matched].AgentEntry
 			plan.Parts[idx].Agent = &board.Agent{CLI: chosen.CLI, Provider: chosen.Provider, Model: chosen.Model}
-			if probs := s.checkReviewersLocked(rec, planAuthors(*plan), c.item.Sensitive); len(probs) > 0 {
+			if probs := s.checkReviewersLocked(rec, s.plannedAuthorsLocked(rec, plan.Parts, c.item.Sensitive), c.item.Sensitive); len(probs) > 0 {
 				fail(w, http.StatusConflict, probs[0].Problem)
 				return
 			}
@@ -747,8 +729,8 @@ func (s *Service) putPartAgent(w http.ResponseWriter, r *http.Request) {
 		}
 		var updated issue
 		if err := s.g.call(ctx, c.repo, "PATCH", issuePath(c.issue.Number), map[string]any{"body": newBody}, &updated); err != nil {
-			rec.PendingPlanDigest = prevPending
-			_ = s.save()
+			// GitHub may have applied the change before the answer was lost: the pending digest stays, and the next
+			// read of the issue says which of the two versions is there.
 			fail(w, http.StatusBadGateway, "O GitHub não confirmou a atualização do plano.")
 			return
 		}

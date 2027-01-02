@@ -3,35 +3,36 @@ package board
 import "time"
 
 type Item struct {
-	Repo            string        `json:"repo"`
-	Number          int           `json:"number"`
-	Title           string        `json:"title"`
-	ContentVersion  string        `json:"content_version"`
-	Removed         bool          `json:"removed"`
-	URL             string        `json:"url"`
-	Type            *string       `json:"type"`
-	Stage           string        `json:"stage"`
-	Priority        *string       `json:"priority"`
-	Blocked         bool          `json:"blocked"`
-	BlockedReason   *string       `json:"blocked_reason"`
-	Sensitive       bool          `json:"sensitive"`
-	NeedsOwner      bool          `json:"needs_owner"`
-	OwnerAction     *string       `json:"owner_action"`
-	CreatedAt       time.Time     `json:"created_at"`
-	UpdatedAt       time.Time     `json:"updated_at"`
-	StageSince      time.Time     `json:"stage_since"`
-	Author          string        `json:"author"`
-	PR              *PR           `json:"pr"`
-	ProductionPRURL *string       `json:"production_pr_url"`
-	Run             *Run          `json:"run"`
-	AllowedMoves    []string      `json:"allowed_moves"`
-	Merged          bool          `json:"merged,omitempty"`
-	BranchURL       string        `json:"branch_url,omitempty"`
-	Closed          *ItemClosure  `json:"closed,omitempty"`
-	Closing         *ItemClosing  `json:"closing,omitempty"`
-	WorkStatus      *WorkStatus   `json:"work_status,omitempty"`
-	Problem         *ProblemInfo  `json:"problem,omitempty"`
-	Division        *DivisionView `json:"division,omitempty"`
+	Repo            string         `json:"repo"`
+	Number          int            `json:"number"`
+	Title           string         `json:"title"`
+	ContentVersion  string         `json:"content_version"`
+	Removed         bool           `json:"removed"`
+	URL             string         `json:"url"`
+	Type            *string        `json:"type"`
+	Stage           string         `json:"stage"`
+	Priority        *string        `json:"priority"`
+	Blocked         bool           `json:"blocked"`
+	BlockedReason   *string        `json:"blocked_reason"`
+	Sensitive       bool           `json:"sensitive"`
+	NeedsOwner      bool           `json:"needs_owner"`
+	OwnerAction     *string        `json:"owner_action"`
+	CreatedAt       time.Time      `json:"created_at"`
+	UpdatedAt       time.Time      `json:"updated_at"`
+	StageSince      time.Time      `json:"stage_since"`
+	Author          string         `json:"author"`
+	PR              *PR            `json:"pr"`
+	Reviews         []ReviewStatus `json:"reviews,omitempty"`
+	ProductionPRURL *string        `json:"production_pr_url"`
+	Run             *Run           `json:"run"`
+	AllowedMoves    []string       `json:"allowed_moves"`
+	Merged          bool           `json:"merged,omitempty"`
+	BranchURL       string         `json:"branch_url,omitempty"`
+	Closed          *ItemClosure   `json:"closed,omitempty"`
+	Closing         *ItemClosing   `json:"closing,omitempty"`
+	WorkStatus      *WorkStatus    `json:"work_status,omitempty"`
+	Problem         *ProblemInfo   `json:"problem,omitempty"`
+	Division        *DivisionView  `json:"division,omitempty"`
 }
 
 type ProblemInfo struct {
@@ -86,6 +87,15 @@ type RunReview struct {
 	Findings map[string]int `json:"findings,omitempty"`
 }
 
+// ReviewStatus is the state of one needed review of the current head.
+type ReviewStatus struct {
+	Kind   string `json:"kind"`  // "behavior" | "security" | "full"
+	State  string `json:"state"` // "waiting" | "running" | "approved" | "changes_requested"
+	Agent  string `json:"agent,omitempty"`
+	RunID  string `json:"run_id,omitempty"`
+	Tokens int64  `json:"tokens,omitempty"`
+}
+
 type RunTest struct {
 	Command string `json:"command"`
 	Passed  bool   `json:"passed"`
@@ -113,6 +123,7 @@ type Run struct {
 	RetryAt           *time.Time   `json:"retry_at,omitempty"`
 	Activity          string       `json:"activity,omitempty"`
 	Review            *RunReview   `json:"review,omitempty"`
+	ReviewKind        string       `json:"review_kind,omitempty"`
 	BlockedReason     string       `json:"blocked_reason,omitempty"`
 	WorkSaved         *bool        `json:"work_saved,omitempty"`
 	Risks             []string     `json:"risks,omitempty"`

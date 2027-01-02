@@ -280,7 +280,8 @@ func TestAgentSavedWorkMustPassTheDeliveryChecks(t *testing.T) {
 	}
 }
 
-// The Reviewer never comes from a company that wrote part of the change, whoever finished it.
+// The Reviewer never comes from a company that wrote part of the change, whoever finished it. A takeover that
+// would use up the last independent reviewer waits until another independent reviewer is usable.
 func TestAgentReviewerIsNeverAnAuthor(t *testing.T) {
 	f := newAgentFixture(t)
 	f.f.checksPass = true
@@ -288,16 +289,22 @@ func TestAgentReviewerIsNeverAnAuthor(t *testing.T) {
 	f.agents.script(cliClaude, step{failure: "quota", files: map[string]string{"half.txt": "x\n"}})
 	f.agents.set(cliPi, func(c *cliStatus) { c.SignedIn = false })
 	ready(f.fixture, "bug", testOwner)
-	f.until(t, func() bool { d := f.detail(t); return d.Stage == "review" && d.WorkStatus.WaitKind == "agent" })
+	f.until(t, func() bool { d := f.detail(t); return d.Stage == "in-progress" && d.WorkStatus.WaitKind == "agent" })
 	label := f.detail(t).WorkStatus.Label
-	if !strings.Contains(label, "mesmo provedor de quem escreveu") || !strings.Contains(label, "sem login") {
+	if !strings.Contains(label, "não sobra revisor independente") || !strings.Contains(label, "openai") || !strings.Contains(label, "sem login") {
 		t.Fatalf("wait reason: %s", label)
+	}
+	if got := f.ran("engineer"); !slices.Equal(got, []string{cliClaude}) {
+		t.Fatalf("codex took over and broke the reviewer reservation: %v", got)
 	}
 	if got := f.ran("reviewer"); len(got) != 0 {
 		t.Fatalf("an author reviewed: %v", got)
 	}
 	f.agents.set(cliPi, func(c *cliStatus) { c.SignedIn = true })
 	f.until(t, func() bool { return len(f.ran("reviewer")) == 1 })
+	if got := f.ran("engineer"); !slices.Equal(got, []string{cliClaude, cliCodex}) {
+		t.Fatalf("engineer: %v", got)
+	}
 	if got := f.ran("reviewer"); !slices.Equal(got, []string{cliPi}) {
 		t.Fatalf("reviewer: %v", got)
 	}

@@ -137,7 +137,8 @@ func (s *Service) joined(r *record, p *planPart, commit string) error {
 	r.Plan.Head, r.Plan.Join = commit, nil
 	if r.Pull != 0 {
 		// The head of the pull request changed: what was checked and reviewed was another.
-		r.Head, r.ReviewedHead, r.Review, r.PullChecks = commit, "", "", "pending"
+		r.Head, r.PullChecks = commit, "pending"
+		r.clearReviews()
 	} else {
 		r.UnpublishedHead = commit
 	}
@@ -287,7 +288,7 @@ func (s *Service) finalizePlan(ctx context.Context, c card, r *record) error {
 	r.Head, r.UnpublishedHead = r.Plan.Head, ""
 	r.Provider = r.writer()
 	r.Pull, r.PullOpenedAt, r.PullChecks = p.Number, p.Created.UTC(), "pending"
-	r.ReviewedHead, r.Review = "", ""
+	r.clearReviews()
 	if r.InitialBase == "" {
 		r.InitialBase = r.Plan.Base
 	}
