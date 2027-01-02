@@ -74,6 +74,11 @@ test('default Home shows hero KPIs, owner cards first, extra conflicts last, and
   await openHome();
   await browser.waitFor(`document.querySelector('.home-kpi-acid')?.textContent.trim() === '79%'`);
 
+  // A reload of the page has no login, which is another way to start.
+  await browser.goto('about:blank');
+  await browser.goto(`${baseUrl}/#overview`);
+  await browser.waitFor(`document.querySelector('.home-kpi-acid')?.textContent.trim() === '79%'`);
+
   const summary = await browser.evalJs(`({
     eyebrow: document.querySelector('.home-eyebrow')?.textContent.trim(),
     title: document.querySelector('#owner-turn-heading')?.textContent.trim(),

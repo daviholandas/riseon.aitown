@@ -1,6 +1,9 @@
 /* The pieces of the prototype (web/design/acid-foundry-master-v2.html) shared by the screens. Same values; the names
    carry "af-" because styles.css still has .chip, .btn and .stage-pill for the screens that did not move yet. */
-.af-main { padding: 15px 14px 106px; }
+.af-main { padding: 15px 14px calc(106px + env(safe-area-inset-bottom)); }
+/* .af-main has the margins of the prototype, so the workspace adds none. */
+.workspace:has(> .af-main) { padding: 0; gap: 0; }
+.workspace:has(> .af-main) > :not(.af-main) { width: auto; margin: 15px 14px 0; }
 .af-stack { display: flex; flex-direction: column; gap: 14px; }
 .af-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .af-mono { font-family: var(--af-font-mono); font-variant-numeric: tabular-nums; }
@@ -60,6 +63,9 @@
 
 @media (min-width: 1024px) {
   .af-main { padding: 22px 26px 36px; }
+  .workspace.is-sidebar-closed:has(> .af-main) { padding-left: 58px; }
+  .workspace.is-sidebar-open:has(> .af-main) { padding-left: 228px; }
+  .workspace:has(> .af-main) > :not(.af-main) { margin: 22px 26px 0; }
 }
 @media (prefers-reduced-motion: reduce) {
   .af-btn { transition: none; }
