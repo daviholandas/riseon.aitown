@@ -496,7 +496,7 @@ func TestTeamsPlanAndActionsRefuseTooFewReviewers(t *testing.T) {
 		t.Fatalf("expected plan refused naming zai, got %+v", probs)
 	}
 
-	// Null agent uses first usable of engineering order.
+	// Null agent skips pi (which would break the reservation) and uses claude, so the plan is accepted.
 	f.choose(t, "engineer", piEntry, claudeEntry)
 	nullA, nullB := testPart("a"), testPart("b")
 	f.s.mu.Lock()
@@ -505,8 +505,8 @@ func TestTeamsPlanAndActionsRefuseTooFewReviewers(t *testing.T) {
 		Plan:      &planSpec{Contract: "c", Parts: []board.PartSpec{nullA, nullB}},
 	})
 	f.s.mu.Unlock()
-	if len(probs) != 1 || !strings.Contains(strings.ToLower(probs[0].Problem), "zai") {
-		t.Fatalf("expected null-agent plan refused naming zai, got %+v", probs)
+	if len(probs) != 0 {
+		t.Fatalf("expected null-agent plan to skip pi and use claude, got %+v", probs)
 	}
 
 	// lead_turn_actions: add, split, assign refuse when leaving too few reviewers.
@@ -669,5 +669,169 @@ func TestTeamsIndependentReviewRejectsFirstReviewerCompany(t *testing.T) {
 	}
 	if !r.independentReview(otherCompany) {
 		t.Fatal("second review from independent company was rejected")
+	}
+}
+
+func TestTeamsParallelPartsReserveReviewersAndAssignChecksActiveRun(t *testing.T) {
+	f := newAgentFixture(t)
+	f.choose(t, "engineer", claudeEntry, codexEntry, piEntry)
+	f.choose(t, "reviewer", claudeEntry, codexEntry, piEntry)
+
+	pA := &planPart{PartSpec: testPart("a"), State: board.PartRunning, Work: &record{
+		Active: &execution{Role: "engineer", Work: &agentWork{Role: "engineer", Agent: &claudeEntry}},
+	}}
+	// Part A's PartSpec says pi, but its active run is on claude.
+	pA.Agent = &board.Agent{CLI: cliPi, Provider: "zai", Model: "zai/glm-5.4"}
+	pB := &planPart{PartSpec: testPart("b"), State: board.PartDelivered, Work: &record{
+		Runs: []board.Run{{ID: "rb", Role: "engineer", State: "succeeded", CLI: cliCodex, Provider: "openai", Model: "gpt-6.2-sol"}},
+	}}
+	pC := &planPart{PartSpec: testPart("c"), State: board.PartQueued, Work: &record{}}
+	pCancelled := &planPart{PartSpec: testPart("d"), State: board.PartCancelled, Work: &record{
+		Active: &execution{Role: "engineer", Work: &agentWork{Role: "engineer", Agent: &piEntry}},
+	}}
+	r := &record{Plan: &taskPlan{Parts: []*planPart{pA, pB, pC, pCancelled}}}
+	r.link()
+
+	f.s.mu.Lock()
+	defer f.s.mu.Unlock()
+	// Part C cannot take pi because A (active claude) + B (delivered codex) + C (pi) leaves 0 reviewers.
+	choice := f.s.chooseForLocked(pC.Work, agentWork{Role: "engineer", Stage: "in-progress"}, []AgentEntry{piEntry}, false, "")
+	if choice.ok || !strings.Contains(strings.ToLower(strings.Join(choice.reasons, "; ")), "zai") {
+		t.Fatalf("expected pi refused for part C while A (claude) and B (codex) are unfinished: %+v", choice)
+	}
+	// assign must also check A's active run (claude), not its PartSpec (pi).
+	piAgent := &board.Agent{CLI: cliPi, Provider: "zai", Model: "zai/glm-5.4"}
+	why, _ := f.s.applyLeadAction(context.Background(), card{repo: testRepo}, r, &board.LeadAction{Action: "assign", Part: "c", Agent: piAgent}, "assign-c")
+	if why == "" || !strings.Contains(strings.ToLower(why), "zai") {
+		t.Fatalf("expected assign of part C to pi refused naming zai, got %q", why)
+	}
+	// Cancelling part B frees codex so C may take pi again.
+	pB.State = board.PartCancelled
+	if again := f.s.chooseForLocked(pC.Work, agentWork{Role: "engineer", Stage: "in-progress"}, []AgentEntry{piEntry}, false, ""); !again.ok {
+		t.Fatalf("expected pi allowed once part B is cancelled: %+v", again)
+	}
+}
+
+func TestTeamsPlanSkipsReservingBreakingDefaultEngineer(t *testing.T) {
+	f := newAgentFixture(t)
+	f.choose(t, "engineer", codexEntry, claudeEntry)
+	f.choose(t, "reviewer", codexEntry)
+
+	f.s.mu.Lock()
+	defer f.s.mu.Unlock()
+	probs := f.s.checkLeadPlanLocked(&record{}, leadOutput{
+		Plan: &planSpec{Contract: "c", Parts: []board.PartSpec{testPart("a"), testPart("b")}},
+	})
+	if len(probs) != 0 {
+		t.Fatalf("plan should skip codex and use claude to keep codex for review, got %+v", probs)
+	}
+}
+
+func TestTeamsPlanAcceptedWhenNoReviewerAvailableThenWaitsAndContinues(t *testing.T) {
+	f := &partsFixture{agentFixture: newAgentFixture(t)}
+	f.answers()
+	f.choose(t, "engineer", claudeEntry, codexEntry)
+	f.choose(t, "reviewer", agyEntry, piEntry)
+	// agy loses its login so no engineer choice can leave 2 independent reviewers.
+	f.agents.set(cliAGY, func(c *cliStatus) { c.SignedIn = false })
+	f.s.refreshCLIs(context.Background())
+
+	f.f.labels([]string{"type:feature", "sensitive", "stage:refining"}, testOwner)
+	f.agents.script(cliHermes, step{summary: planSummary(testPart("a"), testPart("b"))})
+	f.until(t, func() bool { return hasSpec(card{issue: f.f.i}) })
+	// Lead plan was accepted in one run (no wasted correction run).
+	if got := f.ran("lead"); len(got) != 1 {
+		t.Fatalf("expected plan accepted without burning a correction, lead runs=%v", got)
+	}
+	if code := f.api(t, "POST", "/api/v1/items/"+testRepo+"/12/move", approvePayload(f.fixture), nil); code != 200 {
+		t.Fatalf("approve: %d", code)
+	}
+	// Parts wait with the reason and never start while agy is signed out.
+	f.until(t, func() bool {
+		r := f.record12()
+		return r != nil && r.Plan != nil && len(r.Plan.Parts) == 2 && strings.Contains(r.Plan.Parts[0].WaitReason, "2 provedores diferentes")
+	})
+	if got := f.ran("engineer"); len(got) != 0 {
+		t.Fatalf("engineer started without 2 independent reviewers: %v", got)
+	}
+	// Login returns: work continues by itself.
+	f.agents.set(cliAGY, func(c *cliStatus) { c.SignedIn = true })
+	f.s.refreshCLIs(context.Background())
+	f.until(t, func() bool { return len(f.ran("engineer")) >= 1 })
+}
+
+func TestTeamsHermesOnlyBlocksWhenNoSecondReviewerModel(t *testing.T) {
+	f := newFixture(t)
+	// Write models.json with only zai for reviewer (no second provider).
+	models := `{"roles":{"reviewer":{"models":[{"provider":"zai","model":"glm-5.4"}],"version":1}}}`
+	if err := os.WriteFile(filepath.Join(f.cfg.StateDir, modelsFileName), []byte(models), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	f.start(t)
+	readySensitive(f, "bug")
+	f.until(t, func() bool { return f.current("review") })
+	f.f.checksPass = true
+	f.until(t, f.blocked)
+	r := f.record12()
+	if r.BlockedReason != reasonSecondReviewer {
+		t.Fatalf("expected block reason %q, got %q", reasonSecondReviewer, r.BlockedReason)
+	}
+}
+
+func TestTeamsLegacyReviewInReviewStage(t *testing.T) {
+	t.Run("common task advances without re-review", func(t *testing.T) {
+		f := newAgentFixture(t)
+		ready(f.fixture, "bug", testOwner)
+		f.until(t, func() bool { return f.current("review") })
+		f.s.mu.Lock()
+		r := f.record12()
+		r.ReviewedHead, r.Review, r.HeadReviews = f.f.head(), "approved", nil
+		_ = f.s.save()
+		f.s.mu.Unlock()
+		f.f.checksPass = true
+		f.until(t, func() bool { return f.current("pull-request") })
+		if got := f.ran("reviewer"); len(got) != 0 {
+			t.Fatalf("legacy approved common task was reviewed again: %v", got)
+		}
+	})
+
+	t.Run("sensitive task gets only security review excluding legacy reviewer", func(t *testing.T) {
+		f := newAgentFixture(t)
+		readySensitive(f.fixture, "bug")
+		f.until(t, func() bool { return f.current("review") })
+		f.s.mu.Lock()
+		r := f.record12()
+		r.ReviewedHead, r.Review, r.HeadReviews = f.f.head(), "approved", nil
+		r.Runs = append(r.Runs, board.Run{ID: "legacy-rev", Role: "reviewer", State: "succeeded", CLI: cliAGY, Provider: "google"})
+		_ = f.s.save()
+		f.s.mu.Unlock()
+		f.f.checksPass = true
+		f.until(t, func() bool { return f.current("pull-request") })
+		revs := reviewerRuns(f.detail(t).Runs)
+		if len(revs) != 2 || revs[1].ReviewKind != reviewKindSecurity || revs[1].CLI != cliPi {
+			t.Fatalf("expected only security review on pi (excluding legacy google), got %+v", revs)
+		}
+	})
+}
+
+func TestTeamsCombineReviewsBoundsEachReviewSeparately(t *testing.T) {
+	huge := strings.Repeat("B", maxCombinedFeedbackBytes*3)
+	decision, feedback := combineReviews([]headReview{
+		{Head: "h", Kind: reviewKindBehavior, Decision: "approved", Summary: huge},
+		{Head: "h", Kind: reviewKindSecurity, Decision: "changes_requested", Summary: "SQL_INJECTION_FINDING", Findings: "- db.go:9 (high): unsanitized query"},
+	})
+	if decision != "changes_requested" {
+		t.Fatalf("decision = %q, want changes_requested", decision)
+	}
+	for _, want := range []string{"[behavior - approved]", "[security - changes_requested]", "SQL_INJECTION_FINDING", "unsanitized query", previousAnswerCut} {
+		if !strings.Contains(feedback, want) {
+			t.Fatalf("combined feedback missing %q (len=%d)", want, len(feedback))
+		}
+	}
+	if len(feedback) > maxCombinedFeedbackBytes+512 {
+		t.Fatalf("combined feedback too large: %d", len(feedback))
 	}
 }
