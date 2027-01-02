@@ -12,7 +12,7 @@ export function StaleBanner() {
         <Icon name="alert" />
         <span>{t(down ? 'stale.githubDown' : 'stale.outdated', { time: formatTime(data.generated_at) })}</span>
       </div>
-      <button type="button" className="btn btn-secondary btn-sm" data-focus-key="stale-retry" onClick={() => void actions.refreshAll(false)}>
+      <button type="button" className="af-btn af-btn-xs" data-focus-key="stale-retry" onClick={() => void actions.refreshAll(false)}>
         {t('stale.retry')}
       </button>
     </div>

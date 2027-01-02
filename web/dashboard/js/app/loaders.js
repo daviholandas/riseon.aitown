@@ -2,7 +2,7 @@
 
 import { ApiError, api } from '../api.js';
 import { notify, resetDetailUi, state } from '../state.js';
-import { showToast } from '../ui.js';
+import { showToast } from './notices.js';
 import { applySeq, mergeFreshBoard, mergeFreshDetail } from './mutations.js';
 import { stopAllLivePolling, syncLivePolling } from './polling.js';
 import { handleAuthError } from './session.js';

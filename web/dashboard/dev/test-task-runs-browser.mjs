@@ -339,9 +339,9 @@ test('Runs: traces, filters, diagnostics, old run, endpoint error, retry, warnin
   await new Promise((r) => setTimeout(r, 250));
   assert.equal(await browser.evalJs(`Boolean(document.querySelector('.run-details')?.open)`), true);
 
-  await browser.evalJs(`Array.from(document.querySelectorAll('.seg-btn')).find((b) => b.textContent.includes('Só problemas')).click()`);
+  await browser.evalJs(`Array.from(document.querySelectorAll('.seg-opt')).find((b) => b.textContent.includes('Só problemas')).click()`);
   await browser.waitFor(`document.querySelectorAll('.step-row').length === 2`);
-  await browser.evalJs(`Array.from(document.querySelectorAll('.seg-btn')).find((b) => b.textContent.includes('Tudo')).click()`);
+  await browser.evalJs(`Array.from(document.querySelectorAll('.seg-opt')).find((b) => b.textContent.includes('Tudo')).click()`);
   await browser.waitFor(`document.querySelectorAll('.step-row').length === 6`);
 
   // 2. Provider switch by quota (#402).

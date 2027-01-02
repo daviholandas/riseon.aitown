@@ -4,7 +4,7 @@ import { attachView, boot, state } from '../js/app/shell.js';
 import { App } from './App';
 import './styles/fonts.css';
 import './styles/tokens.css';
-import '../styles.css';
+import './styles/base.css';
 import './styles/shell.css';
 import './styles/components.css';
 import './styles/home.css';

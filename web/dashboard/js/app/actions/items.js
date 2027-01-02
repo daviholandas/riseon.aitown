@@ -9,7 +9,8 @@ import {
   stageLabel,
 } from '../../format.js';
 import { itemKey, notify, state } from '../../state.js';
-import { closeTaskDialog, confirmDialog, showToast } from '../../ui.js';
+import { closeTaskDialog, confirmDialog } from '../dialogs.js';
+import { showToast } from '../notices.js';
 import { loadDetail, refreshAll } from '../loaders.js';
 import { applyItemUpdate, confirmingItems, isItemObject } from '../mutations.js';
 import { handleAuthError } from '../session.js';

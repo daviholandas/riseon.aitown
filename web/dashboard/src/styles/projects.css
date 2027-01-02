@@ -1,1 +1,72 @@
-/* Projetos Conectados (web/design/acid-foundry-master-v2.html, renderProjects). */
+.project-card {
+  display: grid;
+  gap: 10px;
+  padding: 16px;
+}
+
+.project-install-link { justify-self: start; }
+
+.project-labels-preview {
+  max-height: 220px;
+  overflow-y: auto;
+  margin: 8px 0 0;
+  padding-left: 20px;
+  font-family: var(--af-font-mono);
+  font-size: 12.5px;
+}
+
+.projects-head { min-width: 0; }
+.projects-grid { align-items: start; }
+.projects-grid .project-card { display: block; padding: 14px; }
+.projects-name { min-width: 0; overflow-wrap: anywhere; font-size: 14px; }
+.projects-meta { color: var(--af-ink-secondary); font-size: 10px; margin: 10px 0; overflow-wrap: anywhere; }
+.projects-card-actions, .projects-actions, .projects-picker-tools { display: flex; gap: 8px; align-items: center; }
+.projects-primary { flex: 1; }
+.projects-more { position: relative; }
+.projects-more > button { min-width: 44px; }
+.projects-more-actions p { flex-basis: 100%; }
+.projects-more-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
+.projects-more:has(.projects-more-actions) { flex: 1; }
+.projects-list { list-style: none; padding: 0; margin: 0; display: grid; gap: 8px; }
+.projects-picker { display: grid; gap: 12px; min-width: 0; font-size: 12.5px; }
+.projects-picker p { margin: 4px 0; }
+.projects-picker a { color: var(--af-plasma-ink); overflow-wrap: anywhere; }
+.projects-picker-tools .af-input { flex: 1; }
+.projects-repo { display: block; min-width: 0; overflow-wrap: anywhere; }
+.projects-repo-name { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; }
+.projects-repo p { font-size: 11px; color: var(--af-ink-secondary); }
+.projects-actions { flex-wrap: wrap; margin-top: 8px; }
+.projects-readiness { display: grid; gap: 12px; min-width: 0; font-size: 12.5px; }
+.projects-readiness h3 { margin: 0; overflow-wrap: anywhere; font: 700 11px var(--af-font-mono); letter-spacing: 0.08em; }
+.readiness-list .chain-slot { display: block; overflow-wrap: anywhere; }
+.readiness-list .readiness-unverified { border-color: var(--af-warn-line); }
+.readiness-row-head { align-items: flex-start; }
+.readiness-list p { white-space: pre-wrap; }
+.projects-options { margin: 0; }
+.projects-fields { display: grid; gap: 10px; margin-top: 12px; }
+.projects-fields label { display: grid; gap: 4px; }
+.projects-error { color: var(--af-crit-text); overflow-wrap: anywhere; }
+.preparation-card { min-width: 0; font-size: 12.5px; }
+.prepare-stepper { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 5px; margin: 10px 0 12px; }
+.prepare-step { min-width: 0; min-height: 25px; position: relative; display: block; padding: 6px 3px; border-radius: 7px; text-align: center; white-space: nowrap; letter-spacing: -0.04em; font: inherit; font-size: 9px; font-weight: 700; border: 1px solid var(--af-border-strong); background: var(--af-input-bg); color: var(--af-ink-secondary); cursor: pointer; }
+.prepare-step-done { border-color: var(--af-acid-line); color: var(--af-acid-text); background: var(--af-acid-tint); }
+.prepare-step-current { border-color: var(--af-plasma); color: var(--af-plasma-ink); background: var(--af-plasma-tint); }
+.prepare-step::after { content: ''; position: absolute; inset: -9px 0; }
+.prepare-step:disabled { cursor: default; }
+.prepare-next { width: 100%; margin-top: 12px; }
+.prepare-body { display: grid; gap: 10px; min-width: 0; }
+.prepare-body h3 { margin: 0; font: 700 11px var(--af-font-mono); letter-spacing: 0.08em; }
+.prepare-body p { margin: 0; }
+.prepare-body label { display: grid; gap: 4px; min-width: 0; font-size: 11px; color: var(--af-ink-secondary); }
+.prepare-body ul:not(.projects-list), .prepare-body ol, .projects-picker ul:not(.projects-list) { padding-left: 18px; margin: 4px 0; }
+.prepare-summary, .prepare-file, .prepare-check { display: block; min-width: 0; overflow-wrap: anywhere; }
+.prepare-summary p, .prepare-file p, .readiness-list p { font-size: 11px; color: var(--af-ink-secondary); }
+.prepare-diff { max-width: 100%; overflow: auto; white-space: pre; background: var(--af-input-bg); padding: 10px; font: 11px var(--af-font-mono); }
+@media (max-width: 480px) {
+  .projects-picker-tools { flex-wrap: wrap; }
+  .projects-picker-tools .af-input { flex-basis: 100%; }
+  .readiness-row-head { flex-wrap: wrap; }
+}
+@media (min-width: 768px) {
+  .prepare-fields { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}

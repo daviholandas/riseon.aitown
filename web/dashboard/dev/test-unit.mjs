@@ -14,12 +14,10 @@ import {
   explainFailure,
   findFailingStep,
   formatDurationMs,
-  formatHours,
   formatInt,
   formatNullable,
   formatPercent,
   formatReviewFindings,
-  guidanceForProblem,
   PROJECT_PAUSED_MESSAGE,
   PROJECT_PAUSED_RESUME_NOTE,
   isAwaitingOwnerMerge,
@@ -37,7 +35,7 @@ import {
   summarizeTrace,
 } from '../js/format.js';
 import { renderSafeMarkdown } from '../js/markdown.js';
-import { validateDraftChain } from '../js/views/agents.js';
+import { addMember, draftChanged, draftPayload, goodAtError, moveMember, removeMember, validateDraftChain } from '../src/agents/rules.ts';
 import { computeLayout } from '../src/task/floor/layout.ts';
 import { agentLabel, layoutPlanParts, orderPlanParts, partWaitLines, waitReasonLabel } from '../src/task/plan.ts';
 import { PART_STATE_ICONS, sumPartBudgets } from '../src/task/sections/TeamHelpers.ts';
@@ -60,7 +58,6 @@ test('null values always render as "sem dados", never as 0', () => {
   assert.equal(formatNullable(undefined), NO_DATA);
   assert.equal(formatNullable(''), NO_DATA);
   assert.equal(formatPercent(null), NO_DATA);
-  assert.equal(formatHours(null), NO_DATA);
   assert.equal(formatInt(null), NO_DATA);
   assert.equal(formatInt(0), '0');
   assert.match(formatPercent(78.6), /78,6%/);
@@ -157,53 +154,6 @@ test('renderSafeMarkdown blocks raw HTML and non-https links', () => {
   const blocked = all.filter((n) => n.className === 'md-blocked-link');
   assert.equal(blocked.length, 2);
 });
-
-function makeViewDoc() {
-  class FakeNode {
-    constructor(tag) {
-      this.tagName = tag;
-      this.children = [];
-      this.className = '';
-      this.textContent = '';
-      this.attrs = {};
-      this.dataset = {};
-    }
-    setAttribute(k, v) { this.attrs[k] = v; }
-    addEventListener() {}
-    appendChild(child) {
-      this.children.push(child);
-      return child;
-    }
-    append(...children) {
-      for (const ch of children) this.children.push(ch);
-    }
-  }
-  return {
-    createDocumentFragment: () => new FakeNode('#fragment'),
-    createElement: (tag) => new FakeNode(tag),
-    createElementNS: (_ns, tag) => new FakeNode(tag),
-    createTextNode: (text) => {
-      const n = new FakeNode('#text');
-      n.textContent = text;
-      return n;
-    },
-  };
-}
-
-function nodeText(node) {
-  return (node.textContent || '') + node.children.map(nodeText).join('');
-}
-
-function withFakeDoc(fn) {
-  const prev = globalThis.document;
-  globalThis.document = makeViewDoc();
-  try {
-    return fn();
-  } finally {
-    if (prev === undefined) delete globalThis.document;
-    else globalThis.document = prev;
-  }
-}
 
 test('sanitizeText neutralizes ANSI escapes, OSC hyperlinks, bidi overrides, and control chars', () => {
   const hostile =
@@ -432,34 +382,6 @@ test('formatReviewFindings, shortenRunSummary, runCurrentActivity', () => {
   );
 });
 
-test('guidanceForProblem gives token limit advice even when the trace contains a failed command', () => {
-  const traceWithFailedCmd = {
-    available: true,
-    steps: [{ seq: 1, kind: 'tool', status: 'failed', command: 'npm test', exit_code: 1 }],
-  };
-  const advice = guidanceForProblem({
-    item: { blocked: true },
-    run: { role: 'reviewer', state: 'failed', error: 'A execução excedeu a reserva de tokens (limite run_token_reserve na configuração).' },
-    trace: traceWithFailedCmd,
-  });
-  assert.match(advice, /tokens/i);
-  assert.equal(/um comando falhou/i.test(advice), false);
-
-  const unknownAdvice = guidanceForProblem({
-    item: { blocked: true },
-    run: { role: 'engineer', state: 'failed', error: 'Motivo desconhecido xyz.' },
-    trace: traceWithFailedCmd,
-  });
-  assert.equal(/um comando falhou/i.test(unknownAdvice), false);
-
-  const cmdAdvice = guidanceForProblem({
-    item: { blocked: true },
-    run: { role: 'engineer', state: 'failed', error: 'Os testes falharam com exit code 2.' },
-    trace: traceWithFailedCmd,
-  });
-  assert.match(cmdAdvice, /um comando falhou/i);
-});
-
 test('notifyMeta renders off, on, and failing states in pt-BR', () => {
   assert.equal(notifyMeta(null).state, 'off');
   assert.equal(notifyMeta({ state: 'off' }).label, 'Alertas: desligados');
@@ -651,4 +573,21 @@ test('pickActiveTask picks latest running/queued task, else last task with a run
   assert.equal(pickActiveTask([pastNew, activeOld]).number, 3);
   assert.equal(pickActiveTask([pastNew, activeOld, activeNew]).number, 4);
   assert.equal(pickActiveTask([{ repo: 'octo/a', number: 9, run: null }, pastOld]).number, 1);
+});
+
+test('team draft operations preserve order and explicit specialties', () => {
+  const original = [{ cli: 'codex', provider: 'openai', model: 'gpt', good_at: ['APIs'] }];
+  const entries = [{ ...original[0], id: 1, goodAtText: 'APIs' }];
+  assert.equal(draftChanged(entries, original), false);
+  const added = addMember(entries, { id: 2, cli: 'pi', provider: 'zai', model: 'glm', goodAtText: '' });
+  assert.deepEqual(moveMember(added, 0, 1).map(entry => entry.id), [2, 1]);
+  assert.deepEqual(removeMember(added, 0).map(entry => entry.id), [2]);
+  assert.equal(removeMember(entries, 0), entries);
+  assert.equal(addMember([...entries, ...entries, ...entries, ...entries], entries[0]).length, 4);
+  assert.deepEqual(draftPayload(added)[1].good_at, []);
+  assert.equal(draftChanged(added, original), true);
+  assert.equal(goodAtError(draftPayload(added)), '');
+  assert.match(goodAtError([{ ...original[0], good_at: ['api', 'API'] }]), /repita/);
+  assert.match(goodAtError([{ ...original[0], good_at: ['<img>'] }]), /apenas letras/);
+  assert.match(goodAtError([{ ...original[0], good_at: Array(6).fill('a') }]), /máximo/);
 });

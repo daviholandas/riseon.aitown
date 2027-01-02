@@ -2,7 +2,7 @@
 
 import { ApiError, api } from '../../api.js';
 import { createMessageDraft, itemKey, notify, state } from '../../state.js';
-import { announce, showToast } from '../../ui.js';
+import { announce, showToast } from '../notices.js';
 import { loadDetail, refreshAll } from '../loaders.js';
 import { applyItemUpdate, isItemObject, updateDetailMessages } from '../mutations.js';
 import { handleAuthError } from '../session.js';

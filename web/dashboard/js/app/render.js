@@ -1,4 +1,4 @@
-// When to render: one frame per burst of changes, and never under a drag or an open select of an old screen.
+// When to render: one frame per burst of changes and never under a drag.
 
 import { state } from '../state.js';
 import { captureUiSnapshot, restoreUiSnapshot } from './snapshot.js';
@@ -14,9 +14,7 @@ export function attachView(next) {
 }
 
 function shouldDeferRender() {
-  if (state.auth === 'unauthenticated') return false;
-  const editingSelect = Boolean(document.activeElement?.matches?.('.agent-editor select, .metrics-filters select'));
-  return state.isDragging || editingSelect;
+  return state.auth !== 'unauthenticated' && state.isDragging;
 }
 
 export function renderAppNow() {

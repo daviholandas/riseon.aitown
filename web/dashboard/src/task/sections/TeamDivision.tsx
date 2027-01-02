@@ -133,7 +133,7 @@ export function TeamDivision({ task }: { task: TaskDetail }) {
               {activeKeys.length === 0 && <span className="af-mono team-muted-xs">{t('team.division.agentsAllHint')}</span>}
             </div>
             {entries.length === 0 ? (
-              <p className="team-muted">{t('team.division.agentsEmpty')}</p>
+              <p className="team-muted">{t(state.clis.data ? 'team.division.agentsEmpty' : 'team.division.agentsUnknown')}</p>
             ) : (
               <div className="team-agent-list" role="group" aria-label={t('team.division.agentsLabel')}>
                 {entries.map((entry) => {

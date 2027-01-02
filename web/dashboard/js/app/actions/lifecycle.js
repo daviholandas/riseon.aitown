@@ -4,7 +4,7 @@
 import { ApiError, api } from '../../api.js';
 import { stageLabel } from '../../format.js';
 import { itemKey, notify, state } from '../../state.js';
-import { showToast } from '../../ui.js';
+import { showToast } from '../notices.js';
 import { loadArchive, loadDetail, refreshAll } from '../loaders.js';
 import { applyItemUpdate, isItemObject } from '../mutations.js';
 import { handleAuthError } from '../session.js';

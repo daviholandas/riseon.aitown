@@ -13,7 +13,8 @@ export const agentActions = {
     return (state.clis.data?.roles || []).find((r) => r.role === role) || null;
   },
   async saveRoleAgents(role, entries, version) {
-    return applyCLIs(await api.saveRoleAgents(role, entries, version));
+    const data = await api.saveRoleAgents(role, entries, version);
+    return applyCLIs(data);
   },
   async resetRoleAgents(role, version) {
     return applyCLIs(await api.resetRoleAgents(role, version));

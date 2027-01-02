@@ -1,3 +1,8 @@
+.approval-preview {
+  max-height: 45vh;
+  overflow: auto;
+}
+
 /* Task page: the card of "sua vez", the forms and the actions in the side menu. */
 
 /* ---- OwnerCard ---- */

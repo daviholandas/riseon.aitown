@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added (agents and projects screens, #169)
+- **Agentes:** the state of each CLI with its login, and the order of each team (engineering, Lead, review, Housekeeper). A member changes place by drag, touch, keyboard or arrows. Each member or the whole chain can be tested before saving, and only a model that is not known to work asks for confirmation. A draft survives navigation and a conflict with another session.
+- **Projetos:** the connected projects and the preparation of a repository in five steps (diagnosis, choices, pull request, connection, ready) in the same list. A failed preparation stays there until it is closed.
+- The former views of agents, roles, projects and preparation are removed.
+
 ### Added (page of a task with the factory floor, #168)
 - **Factory floor:** the page of a task shows an isometric station for each part and each review, in the order of their dependencies, with the real state and time. A task without a plan shows one station. Live updates keep the animations running, and reduced motion stops them.
 - **What waits for the owner** is one card at the top: answer the questions of the Lead, approve the plan, call the Lead again, merge, or solve a problem. The approval shows the exact text and is refused if the text changed.
