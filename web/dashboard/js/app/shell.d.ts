@@ -518,3 +518,5 @@ export function syncLivePolling(): void;
 
 export function copyPlainText(text: string): Promise<boolean>;
 export function showToast(message: string, tone?: 'info' | 'good' | 'warn' | 'error'): void;
+export function announce(message: string): void;
+export function handleAuthError(error: unknown): boolean;

@@ -25,7 +25,7 @@ export function CliGrid({ clis }: { clis: CliView[] | undefined }) {
       {clis && clis.length > 0 ? (
         <div className="agents-cli-grid">
           {clis.map(cli => (
-            <article className={cli.eligible ? 'agents-cli-card' : 'agents-cli-card agents-cli-card-crit'} key={cli.cli}>
+            <article className={cli.eligible ? 'agents-cli-card' : 'agents-cli-card agents-cli-card-crit'} key={cli.cli} data-cli={cli.cli}>
               <div className="af-row">
                 <CliLogo cli={cli.cli} size="md" />
                 <Chip tone={cli.eligible ? 'acid' : 'crit'}>
@@ -56,6 +56,7 @@ export function CliGrid({ clis }: { clis: CliView[] | undefined }) {
               <details className="agents-cli-details">
                 <summary>{t('agents.details')}</summary>
                 <dl>
+                  {cli.renew_command && <><dt>{t('agents.loginCommand')}</dt><dd><code>{sanitizeSingleLine(cli.renew_command)}</code></dd></>}
                   <dt>{t('agents.expiry')}</dt>
                   <dd>{formatDateTime(cli.expires_at)}</dd>
                   <dt>{t('agents.checked')}</dt>

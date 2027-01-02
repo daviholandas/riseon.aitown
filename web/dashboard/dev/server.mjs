@@ -939,6 +939,10 @@ export function createMockServer({ scenario = 'default', autoAuth = false } = {}
           return;
         }
         if (roleMatch[2] && req.method === 'POST') {
+          if (!body.entry || Object.keys(body.entry).some((key) => !['cli', 'provider', 'model'].includes(key))) {
+            sendJson(res, 400, { error: 'Entrada inválida.' });
+            return;
+          }
           const ok = body.entry?.cli !== 'claude';
           sendJson(res, 200, {
             status: ok ? 'ok' : 'login',
@@ -953,7 +957,23 @@ export function createMockServer({ scenario = 'default', autoAuth = false } = {}
             return;
           }
           const entries = req.method === 'PUT' ? body.entries : role.default;
-          role.entries = entries.map((e) => ({ ...e, label: e.cli, eligible: e.cli !== 'claude' }));
+          if (!Array.isArray(entries) || entries.some((entry) => {
+            if (entry.good_at === undefined) return false;
+            if (!Array.isArray(entry.good_at) || entry.good_at.length > 5) return true;
+            const labels = entry.good_at.map((label) => typeof label === 'string' ? label.trim() : '');
+            return labels.some((label) => [...label].length < 1 || [...label].length > 24 || !/^[\p{L}\p{Nd} -]+$/u.test(label))
+              || new Set(labels.map((label) => label.toLowerCase())).size !== labels.length;
+          })) {
+            sendJson(res, 400, { error: 'Especialidades inválidas.' });
+            return;
+          }
+          role.entries = entries.map((entry) => {
+            const previous = role.entries.find((old) => old.cli === entry.cli && old.provider === entry.provider
+              && old.model.toLowerCase() === entry.model.toLowerCase());
+            const good_at = req.method === 'DELETE' ? undefined
+              : entry.good_at === undefined ? previous?.good_at : entry.good_at.map((label) => label.trim());
+            return { ...entry, ...(good_at === undefined ? {} : { good_at }), label: entry.cli, eligible: entry.cli !== 'claude' };
+          });
           role.version += 1;
           role.customized = req.method === 'PUT';
           role.changed_at = new Date().toISOString();

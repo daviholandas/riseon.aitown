@@ -68,7 +68,7 @@ export {
 } from '../format.js';
 export { PATHS as iconPaths } from '../icons.js';
 export { itemKey, state, toggleTheme, traceKey } from '../state.js';
-export { hasClaimConflict, copyPlainText, showToast } from '../ui.js';
+export { hasClaimConflict, copyPlainText, showToast, announce } from '../ui.js';
 export { renderSafeMarkdown } from '../markdown.js';
 export { api, ApiError } from '../api.js';
 export { actions } from './actions/index.js';
@@ -78,3 +78,5 @@ export { attachView } from './render.js';
 export { subscribeStatus } from './status.js';
 
 export { syncLivePolling } from './polling.js';
+
+export { handleAuthError } from './session.js';

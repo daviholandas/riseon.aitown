@@ -25,7 +25,7 @@
 .agents-team[data-role="engineer"] .agents-team-title { font-size: 16px; }
 .agents-activity { color: var(--af-plasma-ink); font-size: 10.5px; overflow-wrap: anywhere; }
 .agents-task-link { border: 0; background: none; padding: 0; color: inherit; font: inherit; text-align: left; text-decoration: underline; cursor: pointer; position: relative; }
-.agents-task-link::after { content: ''; position: absolute; inset: -14px 0; }
+.agents-task-link::after { content: ''; position: absolute; inset: -18px 0; }
 .agents-chain { display: flex; flex-direction: column; gap: 7px; list-style: none; padding: 0; margin: 0; }
 .agents-chain-slot { justify-content: flex-start; align-items: center; min-width: 0; }
 .agents-entry-content { min-width: 0; overflow-wrap: anywhere; }
@@ -42,3 +42,16 @@
 .agents-notice { color: var(--af-ink-primary); overflow-wrap: anywhere; font-size: 12.5px; }
 .agents-fallback-note { color: var(--af-plasma-ink); font-size: 10px; }
 @media (min-width: 768px) { .agents-cli-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); } .agents-team-pair { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+
+.agents-edit-slot { display: block; min-width: 0; }
+.agents-edit-summary { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.agents-edit-summary .agents-entry-content { flex: 1; }
+.agents-grip { border: 0; background: none; color: var(--af-ink-muted); cursor: grab; touch-action: none; min-width: 32px; min-height: 44px; font-size: 16px; }
+.agents-order-buttons { display: flex; gap: 5px; flex-shrink: 0; }
+.agents-member-details { margin: 8px 0 0 40px; color: var(--af-ink-secondary); font-size: 11px; }
+.agents-member-details > summary { position: relative; cursor: pointer; color: var(--af-plasma-ink); min-height: 30px; }
+.agents-member-details > summary::after { content: ''; position: absolute; inset: -7px 0; }
+.agents-member-fields { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; }
+.agents-member-fields label { margin-top: 5px; }
+.agents-member-actions, .agents-editor-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 11px; }
+.agents-test-chain { flex: 1; }

@@ -1,5 +1,7 @@
 import {
   AGENT_STATE_LABELS,
+  actions,
+  state,
   NO_DATA,
   sanitizeSingleLine,
   type AgentActivity,
@@ -10,6 +12,7 @@ import { t, type MessageKey } from '../i18n';
 import { Chip } from '../ui/parts';
 import { TeamActivity } from './TeamActivity';
 import { TeamMember } from './TeamMember';
+import { TeamEditor } from './TeamEditor';
 
 const ROLE_NAMES: Record<string, MessageKey> = {
   engineer: 'agents.engineer',
@@ -44,7 +47,28 @@ export function TeamCard({ roleId, runtimeRole, modelRole, activity, runtime }: 
       {runtimeRole?.review_warning && (
         <p className="agents-warning af-mono" role="status">{sanitizeSingleLine(runtimeRole.review_warning)}</p>
       )}
-      {entries?.length ? (
+      {runtime && runtimeRole ? (
+        <TeamEditor source={{
+          id: roleId,
+          name,
+          version: runtimeRole.version,
+          entries: runtimeRole.entries,
+          options: runtimeRole.options,
+          customized: runtimeRole.customized,
+          suggestions: Object.fromEntries((state.models.data?.catalog?.providers || []).map(provider =>
+            [provider.provider, provider.models.map(model => model.id)])),
+          test: entry => actions.testRoleAgent(roleId, entry),
+          save: async (entries, version) => (await actions.saveRoleAgents(roleId, entries, version))
+            .roles?.find(role => role.role === roleId),
+          reset: async version => (await actions.resetRoleAgents(roleId, version))
+            .roles?.find(role => role.role === roleId),
+          reload: async () => {
+            await actions.loadCLIs(true);
+            if (state.clis.error) throw new Error(state.clis.error);
+            return actions.roleAgents(roleId)?.version;
+          },
+        }} />
+      ) : entries?.length ? (
         <ol className="agents-chain">
           {entries.map((entry, index) => (
             <TeamMember

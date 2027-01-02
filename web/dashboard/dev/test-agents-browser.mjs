@@ -89,3 +89,140 @@ test('empty and errors are visible; layouts fit both themes and CSP', async () =
   assert.deepEqual(await browser.evalJs(`window.__agentsCsp`), []);
   assert.deepEqual(browser.pageErrors, []);
 });
+
+test('runtime: login details, reordering, individual test, refresh and confirmed save', async () => {
+  await browser.setViewport(1280, 900, false);
+  await open('runtime');
+  await browser.evalJs(`document.querySelector('[data-cli="claude"] summary').click()`);
+  const cli = await browser.evalJs(`document.querySelector('[data-cli="claude"]').innerText`);
+  assert.match(cli, /SEM LOGIN/);
+  assert.match(cli, /Sem login válido/);
+  assert.match(cli, /aitown agent login claude/);
+  assert.match(cli, /estação de trabalho/);
+  assert.equal(await browser.evalJs(`document.querySelectorAll('input[type="password"], [data-cli] input').length`), 0);
+  const card = await browser.evalJs(`document.querySelector('[data-role="engineer"]').innerText`);
+  assert.match(card, /Principal[\s\S]*Claude Code[\s\S]*Reserva 1[\s\S]*Codex/);
+  assert.match(card, /ainda não foi testado/);
+  await browser.evalJs(`document.querySelector('[data-focus-key="agent-down-engineer-0"]').click()`);
+  await browser.waitFor(`document.querySelector('[data-editor-role="engineer"] .agents-edit-slot').innerText.includes('Codex')`);
+  await browser.evalJs(`document.querySelector('[data-editor-role="engineer"] .agents-member-details summary').click()`);
+  await browser.evalJs(`document.querySelector('[data-focus-key="agent-test-engineer-0"]').click()`);
+  await browser.waitFor(`document.querySelector('[data-role="engineer"]').innerText.includes('codex respondeu.')`);
+  await browser.evalJs(`document.querySelector('[data-focus-key="agents-refresh"]').click()`);
+  await browser.waitFor(`!document.querySelector('[data-focus-key="agents-refresh"]').disabled`);
+  assert.match(await browser.evalJs(`document.querySelector('[data-editor-role="engineer"] .agents-edit-slot').innerText`), /Codex/);
+  await browser.evalJs(`document.querySelector('[data-focus-key="agent-save-engineer"]').click()`);
+  await browser.waitFor(`document.querySelector('dialog[open]')`);
+  await browser.evalJs(`document.querySelector('dialog .af-btn-forge').click()`);
+  await browser.waitFor(`!document.querySelector('dialog[open]') && !document.querySelector('[data-focus-key="agent-save-engineer"]') && document.querySelector('[data-role="engineer"] .agents-edit-slot')?.innerText.includes('Codex')`);
+  const saved = await browser.evalJs(`document.querySelector('[data-role="engineer"] .agents-chain').innerText`);
+  assert.match(saved, /Principal[\s\S]*Codex[\s\S]*Reserva 1[\s\S]*Claude Code/);
+});
+
+async function pointerReorder(kind, from, to) {
+  const points = await browser.evalJs(`(() => {
+    const list = document.querySelector('[data-editor-role="engineer"]');
+    list.querySelectorAll('.agents-edit-slot')[${from}].scrollIntoView({block:'center'});
+    const grip = list.querySelectorAll('.agents-grip')[${from}].getBoundingClientRect();
+    const target = list.querySelectorAll('.agents-edit-slot')[${to}].getBoundingClientRect();
+    return { x: grip.x + grip.width / 2, y: grip.y + grip.height / 2, tx: target.x + target.width / 2, ty: target.y + target.height / 2 };
+  })()`);
+  if (kind === 'touch') {
+    await browser.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: points.x, y: points.y }] });
+    await browser.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: points.tx, y: points.ty }] });
+    await browser.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+  } else {
+    await browser.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: points.x, y: points.y, button: 'left', buttons: 1, clickCount: 1 });
+    await browser.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: points.tx, y: points.ty, button: 'left', buttons: 1 });
+    await browser.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: points.tx, y: points.ty, button: 'left', buttons: 0, clickCount: 1 });
+  }
+}
+
+test('mouse, touch and keyboard reorder; drafts survive navigation and live refresh', async () => {
+  await open('runtime');
+  await browser.setViewport(1280, 900, false);
+  const first = () => browser.evalJs(`document.querySelector('[data-editor-role="engineer"] .agents-edit-slot').innerText`);
+  await pointerReorder('mouse', 0, 1);
+  assert.match(await first(), /Codex/);
+  await pointerReorder('touch', 1, 0);
+  assert.match(await first(), /Claude Code/);
+  await browser.evalJs(`document.querySelector('[data-editor-role="engineer"] .agents-grip').dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowDown',bubbles:true}))`);
+  assert.match(await first(), /Codex/);
+  await browser.evalJs(`document.querySelector('[data-editor-role="engineer"] summary').click()`);
+  await browser.evalJs(`(() => { const input = document.querySelector('[data-editor-role="engineer"] input[id$="-model"]'); Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(input,'gpt-test'); input.dispatchEvent(new Event('input',{bubbles:true})); input.focus(); })()`);
+  await fetch(`${base}/__dev/trigger-sse`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+  await new Promise(resolve => setTimeout(resolve, 350));
+  assert.equal(await browser.evalJs(`document.activeElement?.value`), 'gpt-test');
+  assert.equal(await browser.evalJs(`document.querySelector('[data-editor-role="engineer"] input[id$="-model"]').value`), 'gpt-test');
+  await browser.evalJs(`location.hash = '#board'`);
+  await browser.waitFor(`!document.querySelector('[data-editor-role="engineer"]')`);
+  await browser.evalJs(`location.hash = '#agents'`);
+  await browser.waitFor(`document.querySelector('[data-editor-role="engineer"]')`);
+  assert.match(await first(), /gpt-test/);
+  for (const [width, name] of [[390, 'mobile'], [1280, 'desktop']]) {
+    await browser.setViewport(width, 900, false);
+    await browser.evalJs(`document.querySelector('[data-editor-role="engineer"] details').open || document.querySelector('[data-editor-role="engineer"] summary').click()`);
+    await browser.evalJs(`document.querySelector('[data-role="engineer"]').scrollIntoView({block:'start'}); window.scrollBy(0, -70)`);
+    await browser.screenshot(`/tmp/agents-step2-${name}.png`, false);
+  }
+});
+
+test('good_at is saved, and a 409 reload preserves the draft before retry', async () => {
+  await open('runtime');
+  await browser.evalJs(`document.querySelector('[data-editor-role="engineer"] summary').click()`);
+  await browser.evalJs(`(() => { const input = document.querySelector('[data-editor-role="engineer"] input[id$="-good-at"]'); Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(input,'API, api'); input.dispatchEvent(new Event('input',{bubbles:true})); })()`);
+  await browser.evalJs(`document.querySelector('[data-focus-key="agent-save-engineer"]').click()`);
+  await browser.waitFor(`document.querySelector('[data-editor-role="engineer"] [role="alert"]')`);
+  assert.match(await browser.evalJs(`document.querySelector('[data-editor-role="engineer"] [role="alert"]').textContent`), /repita/);
+  assert.equal(await browser.evalJs(`document.querySelector('[data-editor-role="engineer"] input[id$="-good-at"]').value`), 'API, api');
+  await browser.evalJs(`(() => { const input = document.querySelector('[data-editor-role="engineer"] input[id$="-good-at"]'); Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(input,'APIs, testes'); input.dispatchEvent(new Event('input',{bubbles:true})); })()`);
+  const data = await (await fetch(`${base}/api/v1/clis`)).json();
+  const role = data.roles.find(role => role.role === 'engineer');
+  const response = await fetch(`${base}/api/v1/clis/roles/engineer`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ entries: role.entries, version: role.version }) });
+  assert.equal(response.status, 200);
+  await browser.evalJs(`document.querySelector('[data-focus-key="agent-save-engineer"]').click()`);
+  await browser.waitFor(`document.querySelector('dialog[open]')`);
+  await browser.evalJs(`document.querySelector('dialog .af-btn-forge').click()`);
+  await browser.waitFor(`document.querySelector('[data-editor-role="engineer"] [role="alert"]')?.textContent.includes('rascunho foi mantido')`);
+  assert.equal(await browser.evalJs(`document.querySelector('[data-editor-role="engineer"] input[id$="-good-at"]').value`), 'APIs, testes');
+  await browser.evalJs(`document.querySelector('[data-focus-key="agent-save-engineer"]').click()`);
+  await browser.waitFor(`document.querySelector('dialog[open]')`);
+  await browser.evalJs(`document.querySelector('dialog .af-btn-forge').click()`);
+  await browser.waitFor(`!document.querySelector('[data-focus-key="agent-save-engineer"]')`);
+  const after = await (await fetch(`${base}/api/v1/clis`)).json();
+  const savedRole = after.roles.find(role => role.role === 'engineer');
+  assert.deepEqual(savedRole.entries[0].good_at, ['APIs', 'testes']);
+  const omitted = savedRole.entries.map(({ cli, provider, model }) => ({ cli, provider, model }));
+  const preserved = await fetch(`${base}/api/v1/clis/roles/engineer`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ entries: omitted, version: savedRole.version }) });
+  assert.deepEqual((await preserved.json()).roles.find(role => role.role === 'engineer').entries[0].good_at, ['APIs', 'testes']);
+});
+
+
+test('chain tests run all members, add and remove preserve limits, discard and reset work', async () => {
+  await open('runtime');
+  await browser.evalJs(`document.querySelector('[data-editor-role="engineer"] summary').click()`);
+  await browser.evalJs(`(() => { const input = document.querySelector('[data-editor-role="engineer"] input[id$="-good-at"]'); Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(input,'APIs'); input.dispatchEvent(new Event('input',{bubbles:true})); })()`);
+  await browser.evalJs(`Array.from(document.querySelectorAll('[data-editor-role="engineer"] button')).find(b => b.textContent.includes('Testar cadeia')).click()`);
+  await browser.waitFor(`document.querySelectorAll('[data-editor-role="engineer"] .agents-edit-slot [role="status"]').length === 3`);
+  const results = await browser.evalJs(`Array.from(document.querySelectorAll('[data-editor-role="engineer"] .agents-edit-slot [role="status"]')).map(el => el.textContent)`);
+  assert.deepEqual(results, ['O login foi recusado.', 'codex respondeu.', 'pi respondeu.']);
+  await browser.evalJs(`Array.from(document.querySelectorAll('[data-editor-role="engineer"] button')).find(b => b.textContent.includes('+ Membro')).click()`);
+  assert.equal(await browser.evalJs(`document.querySelectorAll('[data-editor-role="engineer"] .agents-edit-slot').length`), 4);
+  assert.equal(await browser.evalJs(`Array.from(document.querySelectorAll('[data-editor-role="engineer"] button')).find(b => b.textContent.includes('+ Membro')).disabled`), true);
+  await browser.evalJs(`document.querySelectorAll('[data-editor-role="engineer"] summary')[3].click(); Array.from(document.querySelectorAll('[data-editor-role="engineer"] .agents-edit-slot')[3].querySelectorAll('button')).find(b => b.textContent.includes('Remover membro')).click()`);
+  assert.equal(await browser.evalJs(`document.querySelectorAll('[data-editor-role="engineer"] .agents-edit-slot').length`), 3);
+  await browser.evalJs(`document.querySelector('[data-focus-key="agent-down-engineer-0"]').click()`);
+  await browser.evalJs(`Array.from(document.querySelectorAll('[data-editor-role="engineer"] button')).find(b => b.textContent.includes('Descartar')).click()`);
+  assert.match(await browser.evalJs(`document.querySelector('[data-editor-role="engineer"] .agents-edit-slot').innerText`), /Claude Code/);
+  await browser.evalJs(`document.querySelector('[data-focus-key="agent-down-engineer-0"]').click()`);
+  await browser.waitFor(`document.querySelector('[data-focus-key="agent-save-engineer"]')`);
+  await browser.evalJs(`document.querySelector('[data-focus-key="agent-save-engineer"]').click()`);
+  await browser.waitFor(`document.querySelector('dialog[open]')`);
+  await browser.evalJs(`document.querySelector('dialog .af-btn-forge').click()`);
+  await browser.waitFor(`!document.querySelector('dialog[open]') && !document.querySelector('[data-focus-key="agent-save-engineer"]') && !Array.from(document.querySelectorAll('[data-editor-role="engineer"] button')).find(b => b.textContent.includes('Restaurar padrão')).disabled`);
+  await browser.evalJs(`Array.from(document.querySelectorAll('[data-editor-role="engineer"] button')).find(b => b.textContent.includes('Restaurar padrão')).click()`);
+  await browser.waitFor(`document.querySelector('dialog[open]')`);
+  await browser.evalJs(`document.querySelector('dialog .af-btn-forge').click()`);
+  await browser.waitFor(`!document.querySelector('dialog[open]') && document.querySelector('[data-editor-role="engineer"] .agents-edit-slot').innerText.includes('Claude Code')`);
+  assert.deepEqual(await browser.evalJs(`window.__agentsCsp`), []);
+});

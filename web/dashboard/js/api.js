@@ -180,13 +180,17 @@ export const api = {
     return request('GET', '/api/v1/clis');
   },
   saveRoleAgents(role, entries, version) {
-    return request('PUT', `/api/v1/clis/roles/${encodeURIComponent(role)}`, { entries, version });
+    const payload = entries.map(({ cli, provider, model, good_at }) => ({
+      cli, provider, model, ...(good_at === undefined ? {} : { good_at }),
+    }));
+    return request('PUT', `/api/v1/clis/roles/${encodeURIComponent(role)}`, { entries: payload, version });
   },
   resetRoleAgents(role, version) {
     return request('DELETE', `/api/v1/clis/roles/${encodeURIComponent(role)}`, { version });
   },
   testRoleAgent(role, entry) {
-    return request('POST', `/api/v1/clis/roles/${encodeURIComponent(role)}/test`, { entry });
+    const { cli, provider, model } = entry;
+    return request('POST', `/api/v1/clis/roles/${encodeURIComponent(role)}/test`, { entry: { cli, provider, model } });
   },
   getMetrics({ days = 30, repo = '' } = {}) {
     const query = new URLSearchParams({ days: String(days) });

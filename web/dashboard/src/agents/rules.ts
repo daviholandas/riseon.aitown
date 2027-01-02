@@ -58,3 +58,59 @@ export function validateDraftChain(roleCfg: Pick<ModelRole, 'role' | 'label' | '
   }
   return '';
 }
+
+export interface DraftMember extends RoleEntry {
+  id: number;
+  goodAtText?: string;
+}
+
+export function moveMember<T>(entries: T[], from: number, to: number): T[] {
+  if (from < 0 || to < 0 || from >= entries.length || to >= entries.length || from === to) return entries;
+  const copy = entries.slice();
+  const [entry] = copy.splice(from, 1);
+  copy.splice(to, 0, entry);
+  return copy;
+}
+
+export function addMember<T>(entries: T[], entry: T): T[] {
+  return entries.length >= 4 ? entries : [...entries, entry];
+}
+
+export function removeMember<T>(entries: T[], index: number): T[] {
+  return entries.length <= 1 || index < 0 || index >= entries.length ? entries : entries.filter((_, i) => i !== index);
+}
+
+export function draftPayload(entries: DraftMember[]): RoleEntry[] {
+  return entries.map(entry => ({
+    cli: entry.cli,
+    provider: entry.provider,
+    model: entry.model.trim(),
+    ...(entry.goodAtText === undefined ? {} : {
+      good_at: entry.goodAtText.trim() ? entry.goodAtText.split(',').map(label => label.trim()) : [],
+    }),
+  }));
+}
+
+export function draftChanged(entries: DraftMember[], original: RoleEntry[]): boolean {
+  return JSON.stringify(draftPayload(entries)) !== JSON.stringify(original.map(cleanEntry));
+}
+
+export function goodAtError(entries: RoleEntry[]): string {
+  for (const entry of entries) {
+    const labels = entry.good_at;
+    if (!labels) continue;
+    if (labels.length > 5) return 'Use no máximo 5 especialidades por agente.';
+    const seen = new Set<string>();
+    for (const raw of labels) {
+      const label = raw.trim();
+      if (Array.from(label).length < 1 || Array.from(label).length > 24) {
+        return 'Cada especialidade deve ter entre 1 e 24 caracteres.';
+      }
+      if (!/^[\p{L}\p{Nd} -]+$/u.test(label)) return 'Use apenas letras, números, espaço e hífen nas especialidades.';
+      const key = label.toLowerCase();
+      if (seen.has(key)) return 'Não repita a mesma especialidade no mesmo agente.';
+      seen.add(key);
+    }
+  }
+  return '';
+}
