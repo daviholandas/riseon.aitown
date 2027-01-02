@@ -432,11 +432,16 @@ class TestStartupCleanupRetry(RunnerCase):
             thread = threading.Thread(target=self.module.main, daemon=True)
             thread.start()
             sock_path = self.socket.with_name("retry.sock")
+            # The file appears at bind, a moment before listen, so wait until a connection is accepted.
+            listening = False
             deadline = time.monotonic() + 5
-            while not sock_path.exists() and time.monotonic() < deadline:
-                time.sleep(0.02)
+            while not listening and time.monotonic() < deadline:
+                with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as probe:
+                    listening = probe.connect_ex(str(sock_path)) == 0
+                if not listening:
+                    time.sleep(0.02)
             try:
-                self.assertTrue(sock_path.exists(), "runner must bind its socket even if startup cleanup fails")
+                self.assertTrue(listening, "runner must listen on its socket even if startup cleanup fails")
                 hc_spec = importlib.util.spec_from_file_location("hc_retry", RUNNER.with_name("healthcheck.py"))
                 hc = importlib.util.module_from_spec(hc_spec)
                 fake_cli = type(sys)("hermes_cli")
