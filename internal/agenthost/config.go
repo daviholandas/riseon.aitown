@@ -15,6 +15,9 @@ import (
 // Commands are argv arrays, never shell fragments. "{{work_dir}}" in a value of env is the private directory of the
 // run: a CLI without a login uses it as HOME, so that its runs share nothing. no_login is for that CLI: it always
 // counts as signed in, and only its check says whether it works. Any other CLI needs a login command.
+// reset has path patterns that are removed, and files has destinations copied from a source, both whenever no
+// process runs: at start, before a process and after the last one. It is for a CLI that keeps the data of its
+// runs, and reads its settings, beside its login.
 type Config struct {
 	Program      string            `json:"program"`
 	AllowEnv     []string          `json:"allow_env"`
@@ -23,6 +26,8 @@ type Config struct {
 	NoLogin      bool              `json:"no_login"`
 	Version      []string          `json:"version"`
 	MaxProcesses int               `json:"max_processes"`
+	Reset        []string          `json:"reset"`
+	Files        map[string]string `json:"files"`
 }
 
 func LoadConfig(path string) (Config, error) {
@@ -51,6 +56,16 @@ func LoadConfig(path string) (Config, error) {
 	for _, cmd := range [][]string{c.Login, c.Version} {
 		if len(cmd) > 0 && !filepath.IsAbs(cmd[0]) {
 			return c, errors.New("command must be absolute")
+		}
+	}
+	for _, pattern := range c.Reset {
+		if _, err := filepath.Match(pattern, ""); err != nil || !filepath.IsAbs(pattern) || filepath.Clean(pattern) != pattern || pattern == "/" {
+			return c, errors.New("invalid reset path")
+		}
+	}
+	for dest, source := range c.Files {
+		if !filepath.IsAbs(dest) || !filepath.IsAbs(source) {
+			return c, errors.New("file paths must be absolute")
 		}
 	}
 	for k, v := range c.Env {

@@ -570,13 +570,14 @@ func (s *Service) computeWorkStatus(c card, r *record, i board.Item) *board.Work
 		}
 	}
 	if i.Stage == "staging" {
-		label := "Aguardando ambiente de homologação"
+		label, kind := "Aguardando ambiente de homologação", "environment"
 		if s.projects[i.Repo].DeployActor == "" {
-			label = "Aguardando publicação (sem homologação)"
+			// Nothing publishes it: only the owner can take the card further.
+			label, kind = "Aguardando você (homologação não configurada)", "owner"
 		}
 		return &board.WorkStatus{
 			State:    "waiting",
-			WaitKind: "environment",
+			WaitKind: kind,
 			Label:    label,
 			Since:    i.StageSince,
 		}

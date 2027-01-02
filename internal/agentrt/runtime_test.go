@@ -168,7 +168,7 @@ func testRuntime(t *testing.T, mode string) (*Runtime, *testSandboxes, *http.Cli
 	sb := &testSandboxes{boxes: map[string]*testBox{}}
 	connectors := map[CLI]Connector{}
 	hosts := map[CLI]Host{}
-	for _, cli := range []CLI{Claude, Codex} {
+	for _, cli := range []CLI{Claude, Codex, AGY} {
 		connectors[cli] = &testConnector{cli: cli, mode: mode, sessions: make(chan *testSession, 16)}
 		hosts[cli] = testHost{}
 	}
@@ -181,6 +181,8 @@ func testRuntime(t *testing.T, mode string) (*Runtime, *testSandboxes, *http.Cli
 	r.loginAvailable[Claude] = true
 	r.logins[Codex] = LoginState{SignedIn: true, Version: "test-version"}
 	r.loginAvailable[Codex] = true
+	r.logins[AGY] = LoginState{SignedIn: true, Version: "test-version"}
+	r.loginAvailable[AGY] = true
 	r.checks[checkKey(Claude, "test-version", "")] = checkRecord{CLI: Claude, Version: "test-version", OK: true}
 	r.checks[checkKey(Codex, "test-version", "")] = checkRecord{CLI: Codex, Version: "test-version", OK: true}
 	r.mu.Unlock()
@@ -559,6 +561,27 @@ func TestAGYCheckUsesReviewer(t *testing.T) {
 	session := <-connector.sessions
 	if session.req.Role != Reviewer {
 		t.Fatalf("role %s", session.req.Role)
+	}
+}
+
+// An unapproved CLI is signed in to and checked, shows as not available and takes no run.
+func TestUnapprovedCLIIsCheckedAndTakesNoRun(t *testing.T) {
+	r, _, client, cancel := testRuntime(t, "hold")
+	defer cancel()
+	r.cfg.Connectors[AGY].(*testConnector).mode = "check"
+	r.cfg.Unapproved = map[CLI]bool{AGY: true}
+	status, b := callTest(t, client, "POST", "/clis/agy/check", map[string]string{"model": ""})
+	var got cliStatus
+	if status != 200 || json.Unmarshal(b, &got) != nil || !got.CheckOK || !got.SignedIn || got.Available {
+		t.Fatalf("check: %d %s", status, b)
+	}
+	status, b = callTest(t, client, "POST", "/runs", runRequest{ID: testID(61), Role: Reviewer, CLI: AGY, Prompt: "work"})
+	if status != 503 || !strings.Contains(string(b), "not approved") {
+		t.Fatalf("run: %d %s", status, b)
+	}
+	r.cfg.Unapproved = nil
+	if s := r.status(context.Background(), AGY, ""); !s.Available || !s.CheckOK {
+		t.Fatalf("approved: %+v", s)
 	}
 }
 

@@ -196,8 +196,8 @@ export function formatInputTokensLine(run, totalInput) {
 }
 
 export const STAGING_UNCONFIGURED_MESSAGE =
-  'Aguardando publicação: este projeto ainda não tem ambiente de homologação configurado.';
-export const STAGING_UNCONFIGURED_CHIP = 'Aguardando publicação';
+  'Este projeto ainda não tem ambiente de homologação configurado, e nada será publicado. O código já está na branch principal: use “Concluir sem homologação” ou deixe o cartão aqui até o ambiente existir.';
+export const STAGING_UNCONFIGURED_CHIP = 'Homologação não configurada';
 
 export function isStagingUnconfigured(item, projects) {
   if (!item || item.stage !== 'staging') return false;
@@ -266,10 +266,10 @@ export function workStatusMeta(item, projects = null) {
     return { state: 'waiting', waitKind: 'owner', label: 'Aguardando você (aprovação)', since: item.stage_since || null, isRunning: false, tone: 'waiting' };
   }
   if (item.stage === 'staging') {
-    const label = isStagingUnconfigured(item, projects)
-      ? 'Aguardando publicação (sem homologação)'
-      : 'Aguardando ambiente de homologação';
-    return { state: 'waiting', waitKind: 'environment', label, since: item.stage_since || null, isRunning: false, tone: 'waiting' };
+    if (isStagingUnconfigured(item, projects)) {
+      return { state: 'waiting', waitKind: 'owner', label: 'Aguardando você (homologação não configurada)', since: item.stage_since || null, isRunning: false, tone: 'waiting' };
+    }
+    return { state: 'waiting', waitKind: 'environment', label: 'Aguardando ambiente de homologação', since: item.stage_since || null, isRunning: false, tone: 'waiting' };
   }
   if (item.stage === 'review' && item.pr && item.pr.checks === 'pending') {
     return { state: 'waiting', waitKind: 'ci', label: 'Aguardando CI', since: item.stage_since || null, isRunning: false, tone: 'waiting' };
@@ -802,6 +802,31 @@ export function formatPercent(val) {
 
 export function formatHours(val) {
   return formatNullable(val, (n) => `${Number(n).toLocaleString('pt-BR', { maximumFractionDigits: 1 })} h`);
+}
+
+// formatSpan reads a duration given in hours: "47 min", "2 h 30 min", "3 d 4 h".
+export function formatSpan(hours) {
+  return formatNullable(hours, (h) => {
+    const minutes = Math.round(Number(h) * 60);
+    if (minutes < 1) return Number(h) > 0 ? 'menos de 1 min' : '0 min';
+    if (minutes < 60) return `${minutes} min`;
+    if (minutes < 48 * 60) return `${Math.floor(minutes / 60)} h${minutes % 60 ? ` ${minutes % 60} min` : ''}`;
+    const total = Math.round(minutes / 60);
+    return `${Math.floor(total / 24)} d${total % 24 ? ` ${total % 24} h` : ''}`;
+  });
+}
+
+export function formatTokens(val) {
+  return formatNullable(val, (n) =>
+    Number(n).toLocaleString('pt-BR', { notation: 'compact', maximumFractionDigits: 2 }));
+}
+
+export function formatCorrections(c) {
+  if (!c) return NO_DATA;
+  const causes = [['ci', 'CI'], ['review', 'revisão'], ['owner', 'você'], ['unknown', 'causa não registrada']]
+    .filter(([key]) => c[key] > 0)
+    .map(([key, label]) => `${c[key]} por ${label}`);
+  return causes.length ? `${c.total} (${causes.join(', ')})` : '0';
 }
 
 export function formatInt(val) {

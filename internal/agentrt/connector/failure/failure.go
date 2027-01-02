@@ -41,6 +41,7 @@ var providerWords = []string{
 	"provider",
 	"overloaded",
 	"model not found",
+	"unknown model",
 	"model is not available",
 	"no such model",
 	"unsupported model",

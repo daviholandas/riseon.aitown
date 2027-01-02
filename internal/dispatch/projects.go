@@ -546,6 +546,9 @@ func (s *Service) validateOwnerRepo(raw string) (string, error) {
 	if !strings.EqualFold(owner, s.cfg.Owner) {
 		return "", newProjectError(ErrProjectForbidden, fmt.Sprintf("Apenas repositórios de %s podem ser gerenciados aqui.", s.cfg.Owner))
 	}
+	if repo == s.cfg.FactoryRepo {
+		return "", newProjectError(ErrProjectForbidden, "Este é o repositório da própria factory e não pode ser um projeto.")
+	}
 	return repo, nil
 }
 
@@ -622,6 +625,9 @@ func (s *Service) ensureAvailableRepos(ctx context.Context, refresh bool) (Avail
 			}
 			seenRepo[r.FullName] = true
 			s.g.setRepoInstallation(r.FullName, instID)
+			if r.FullName == s.cfg.FactoryRepo {
+				continue
+			}
 			owner, name, _ := strings.Cut(r.FullName, "/")
 			repoViews = append(repoViews, availableRepoView{
 				ID:             r.ID,

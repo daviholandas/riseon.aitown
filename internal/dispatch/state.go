@@ -93,6 +93,9 @@ type record struct {
 	CoordinatorRefusals   int             `json:",omitempty"`
 	// Return is set while a message sends the item back: "adjust" or "scope" (messages_return.go).
 	Return string `json:",omitempty"`
+
+	// PullMergedAt is when GitHub says the pull request was merged.
+	PullMergedAt *time.Time `json:",omitempty"`
 }
 
 type itemClosing struct {

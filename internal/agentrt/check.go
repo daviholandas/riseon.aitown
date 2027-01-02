@@ -81,7 +81,7 @@ func (r *Runtime) status(ctx context.Context, cli CLI, model string) cliStatus {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	login := r.logins[cli]
-	s.Available = r.loginAvailable[cli]
+	s.Available = r.loginAvailable[cli] && !r.cfg.Unapproved[cli]
 	s.SignedIn = login.SignedIn
 	s.Version = login.Version
 	s.ExpiresAt = login.ExpiresAt

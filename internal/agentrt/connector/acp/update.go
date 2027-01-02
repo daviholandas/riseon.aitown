@@ -48,6 +48,7 @@ type usageCounts struct {
 	InputTokensSnake  int64 `json:"input_tokens"`
 	OutputTokens      int64 `json:"outputTokens"`
 	OutputTokensSnake int64 `json:"output_tokens"`
+	Thought           int64 `json:"thoughtTokens"`
 	CacheRead         int64 `json:"cachedReadTokens"`
 	CacheReadSnake    int64 `json:"cached_read_tokens"`
 	CacheWrite        int64 `json:"cachedWriteTokens"`
@@ -112,7 +113,7 @@ func (u *usageCounts) agentrtUsage() agentrt.Usage {
 	return agentrt.Usage{
 		Input:       first64(u.InputTokens, u.InputTokensSnake) + cached,
 		CachedInput: cached,
-		Output:      first64(u.OutputTokens, u.OutputTokensSnake),
+		Output:      first64(u.OutputTokens, u.OutputTokensSnake) + u.Thought,
 		Known:       true,
 	}
 }
@@ -139,8 +140,15 @@ func (s *session) onUpdate(params json.RawMessage) {
 		return
 	}
 	var u update
-	if json.Unmarshal(p.Update, &u) != nil {
+	if json.Unmarshal(p.Update, &u) != nil || s.violated() {
 		return
+	}
+	// A tool_call must name a sandbox tool; a later update is checked when it names a tool.
+	if kind := u.kind(); s.spec.ForeignTool != nil && (kind == "tool_call" || kind == "tool_call_update" && u.Name != "") {
+		if s.spec.ForeignTool(u.Name, u.input()) {
+			s.endForeign(u.toolCallID(), first(u.Name, first(u.Title, "unnamed")))
+			return
+		}
 	}
 	switch u.kind() {
 	case "agent_message_chunk":
@@ -216,10 +224,11 @@ func (s *session) onRequest(req serverRequest) {
 func (s *session) answerPermission(req serverRequest) {
 	var p struct {
 		ToolCall struct {
-			ToolCallID      string `json:"toolCallId"`
-			ToolCallIDSnake string `json:"tool_call_id"`
-			Title           string `json:"title"`
-			Name            string `json:"name"`
+			ToolCallID      string          `json:"toolCallId"`
+			ToolCallIDSnake string          `json:"tool_call_id"`
+			Title           string          `json:"title"`
+			Name            string          `json:"name"`
+			RawInput        json.RawMessage `json:"rawInput"`
 		} `json:"toolCall"`
 		Options []struct {
 			OptionID      string `json:"optionId"`
@@ -234,7 +243,12 @@ func (s *session) answerPermission(req serverRequest) {
 		name = s.nameOf(callID)
 	}
 	label := first(name, title)
-	allowed := s.allowed(name) || s.allowed(title)
+	var allowed bool
+	if s.spec.ForeignTool != nil {
+		allowed = !s.violated() && !s.spec.ForeignTool(p.ToolCall.Name, p.ToolCall.RawInput)
+	} else {
+		allowed = s.allowed(name) || s.allowed(title)
+	}
 
 	want := "reject"
 	if allowed {

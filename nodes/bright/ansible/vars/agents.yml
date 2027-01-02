@@ -10,7 +10,7 @@
 #     claude: 512                     #   measured ~140 MiB
 #     codex: 256                      #   measured ~60 MiB
 #     pi: 384                         #   measured ~140 MiB (an inventory that still says omp is read as pi)
-#     agy: 384                        #   not measured
+#     agy: 512                        #   measured ~380 MiB
 #   bright_agent_silence: 10m         # optional: a run this long without output ends (AITOWN_AGENT_SILENCE)
 #   bright_agent_loop_count: 6        # optional: a run that repeats itself this often ends
 # The CLIs that share the agent pool. agy joins the plan only when bright_agy_enabled is true
@@ -24,7 +24,7 @@ bright_agent_run_memory_mb_default:
   claude: 512
   codex: 256
   pi: 384
-  agy: 384
+  agy: 512
 # Host process and working directory of one CLI container beyond its runs.
 bright_agent_host_overhead_mb: 64
 # Fixed caps of the agent services: agent-runtime 256, the claude and codex egress proxies 64 each and the pi

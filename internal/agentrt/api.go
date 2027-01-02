@@ -105,6 +105,10 @@ func (r *Runtime) postRun(w http.ResponseWriter, req *http.Request) {
 		problem(w, 400, "unknown CLI")
 		return
 	}
+	if r.cfg.Unapproved[in.CLI] {
+		problem(w, 503, "CLI not approved")
+		return
+	}
 	r.mu.Lock()
 	if r.draining || r.recovering || r.cleanup > 0 {
 		r.mu.Unlock()

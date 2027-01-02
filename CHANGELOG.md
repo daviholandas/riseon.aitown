@@ -7,6 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed (CI feedback and staging)
+- **The Engineer sees why CI failed:** the evidence now has the log of the job that failed, not only of the required check that reports on it, and its end without the cleanup of the job. A log that cannot be read is logged with the reason (usually the missing **Actions: read** permission of the GitHub App).
+- **A project without staging says so:** after the merge the card waits for the owner with "Homologação não configurada" and how to finish it, instead of waiting for a publication that will not happen.
+- **The factory is not one of its projects:** the repository of the factory never appears in the lists of the dashboard and Telegram and cannot be connected, even when the GitHub App can reach it.
+
+### Added (delivery metrics)
+- **Real numbers on the metrics screen:** lead time, time per stage, waiting for the owner, first-pass checks, autonomy and agent changes, computed from the recorded runs and the label history, also for tasks that already exist. Periods of 7, 30 or 90 days, a project filter, tokens by agent, the daily limits and the recent tasks with where their time went.
+- **Metrics of a task** on the item page, and lead time, waiting and cached share in `/metricas`. Definitions and API in `docs/v2/metrics.md`.
+
+### Changed (agy ready to be approved as Reviewer)
+- **The connector works with the real program:** the sandbox server and `session/set_model` had shapes that `agy` 1.6.7 ignores or refuses, and a separate application data directory per run signed it out. Proved with a signed-in session.
+- **Its own tools are kept out:** an agent definition without built-in tools and deny rules shipped in the image, and a run ends at once on any tool call outside the sandbox.
+- **Filter on the way out:** the text of a review is cleaned of anything shaped like a secret, now also Google sign-in tokens, before it goes to GitHub.
+- **Run data is removed** from beside the login by `agent-host`, without touching the login.
+- **Check before approval:** an enabled, unapproved agy can be signed in to and checked, and still gets no work.
+- **Memory plan:** agy has 512 MiB per run, and what the equal shares leave over becomes one more run of the first CLIs that fit.
+- The egress allowlist of agy has the three hosts it was seen to need. The repository defaults stay off.
+
 ### Changed (Telegram messages and panel)
 - **One look for every message:** the factory notifications and the watchdog alerts are Telegram rich messages with an icon, fields, what the owner has to do and buttons. When Telegram refuses the rich form, the same message goes out as plain HTML.
 - **Interactive panel:** `/painel` (or `/status`) opens a panel that changes in place, with health, attention, board, tasks, agents, metrics, servers and projects. `/nova` asks one thing at a time. Opening a screen never changes anything; an action uses a one-time button that expires in five minutes, and sensitive approvals stay in the dashboard. See `docs/v2/telegram-ui.md`.

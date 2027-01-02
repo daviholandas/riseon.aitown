@@ -35,16 +35,31 @@ type nodeMetrics struct {
 }
 
 func (s *Service) metrics(w http.ResponseWriter, r *http.Request) {
-	done, interventions := s.metricOperations(utcNow().AddDate(0, 0, -30), "")
-	durations := map[string]any{}
-	for _, stage := range stages {
-		durations[stage] = nil
+	days := 30
+	if v := r.URL.Query().Get("days"); v != "" {
+		switch v {
+		case "7", "30", "90":
+			days, _ = strconv.Atoi(v)
+		default:
+			fail(w, 400, "Escolha 7, 30 ou 90 dias.")
+			return
+		}
 	}
-
-	reply(w, 200, map[string]any{"window_days": 30, "operations": map[string]any{
-		"done": done, "without_owner_fix_pct": nil, "first_pass_checks_pct": nil, "median_lead_time_hours": nil,
-		"stage_hours": durations, "deploys_failed": nil, "owner_interventions": interventions, "provider_switches": nil,
-	}, "nodes": s.nodeStates(r.Context())})
+	repo := r.URL.Query().Get("repo")
+	if repo != "" {
+		if !validRepo(repo) {
+			fail(w, 400, "Projeto inválido.")
+			return
+		}
+		if !s.hasProject(repo) {
+			fail(w, 404, "Projeto não encontrado.")
+			return
+		}
+	}
+	now := utcNow()
+	report := s.report(now.AddDate(0, 0, -days), now, repo)
+	report.WindowDays, report.Repo, report.Nodes = days, repo, s.nodeStates(r.Context())
+	reply(w, 200, report)
 }
 
 // nodeStates is what the metrics store knows of the two servers. It is shared by the dashboard and Telegram.
@@ -89,26 +104,6 @@ func (s *Service) nodeStates(ctx context.Context) []nodeMetrics {
 		}
 	}
 	return nodes
-}
-
-// metricOperations is shared by the dashboard and Telegram.
-func (s *Service) metricOperations(window time.Time, repo string) (done, interventions int) {
-	s.viewMu.RLock()
-	defer s.viewMu.RUnlock()
-	for _, detail := range s.details {
-		if repo != "" && !strings.EqualFold(detail.Repo, repo) {
-			continue
-		}
-		if detail.Stage == "done" && !detail.StageSince.Before(window) {
-			done++
-		}
-		for _, event := range detail.Events {
-			if event.Kind == "blocked" && !event.At.Before(window) {
-				interventions++
-			}
-		}
-	}
-	return done, interventions
 }
 
 func (s *Service) queryMetric(ctx context.Context, query string) (map[string]float64, error) {

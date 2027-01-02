@@ -455,7 +455,8 @@
   ansible.builtin.copy:
     dest: "{{ bright_stack_dir }}/dispatcher/candidate.yml"
     content: >-
-      {{ bright_dispatcher_config | combine({'origin': 'https://factory.' ~ internal_domain}) | to_nice_yaml }}
+      {{ bright_dispatcher_config | combine({'origin': 'https://factory.' ~ internal_domain,
+           'factory_repo': bright_image_repository | lower}) | to_nice_yaml }}
     owner: root
     group: root
     mode: "0644"
@@ -591,6 +592,7 @@
     content: >-
       {{ bright_dispatcher_config | combine({
            'origin': 'https://factory.' ~ internal_domain,
+           'factory_repo': bright_image_repository | lower,
            'metrics_url': 'http://' ~ factory_metrics_gateway.stdout ~ ':' ~ factory_metrics_port }
            | combine({'notify_url': 'http://notify-gateway:8080/notify/send'}
                      if (bright_notifications_enabled | default(false) | bool) else {})) | to_nice_yaml }}

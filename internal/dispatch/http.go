@@ -269,6 +269,9 @@ func (s *Service) detail(w http.ResponseWriter, r *http.Request) {
 		fail(w, 404, "Issue não encontrada.")
 		return
 	}
+	if d.Facts != nil {
+		d.Metrics = ptr(taskMetrics(*d.Facts, utcNow()))
+	}
 	reply(w, 200, d)
 }
 

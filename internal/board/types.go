@@ -147,6 +147,9 @@ type Detail struct {
 	// With the agent runtime (docs/v2/orchestration.md).
 	Plan     *Plan     `json:"plan,omitempty"`
 	Messages []Message `json:"messages,omitempty"`
+	// Metrics is filled when the item is read, from Facts (docs/v2/metrics.md).
+	Metrics *TaskMetrics `json:"metrics,omitempty"`
+	Facts   *TaskFacts   `json:"-"`
 }
 
 type Notifications struct {

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log"
 	"net"
 	"os"
 	"path/filepath"
@@ -76,6 +77,11 @@ func Serve(ctx context.Context, socket, root string, cfg Config) error {
 			}
 		}
 	}
+	home := &home{cfg: cfg}
+	// Data of runs that a crash left goes now. An error here does not stop the server: each start tries again.
+	if err = reset(cfg); err != nil {
+		log.Printf("agent-host: reset: %v", err)
+	}
 	if err = os.MkdirAll(filepath.Dir(socket), 0700); err != nil {
 		return err
 	}
@@ -110,11 +116,12 @@ func Serve(ctx context.Context, socket, root string, cfg Config) error {
 			defer conn.Close()
 			stop := context.AfterFunc(ctx, func() { conn.Close() })
 			defer stop()
-			handle(conn, root, cfg, sem)
+			handle(conn, root, home, sem)
 		}()
 	}
 }
-func handle(conn net.Conn, root string, cfg Config, sem chan struct{}) {
+func handle(conn net.Conn, root string, home *home, sem chan struct{}) {
+	cfg := home.cfg
 	s := scan(conn)
 	if !s.Scan() {
 		return
@@ -143,6 +150,11 @@ func handle(conn net.Conn, root string, cfg Config, sem chan struct{}) {
 		_ = w.send(message{Type: "error", Message: "process limit reached"})
 		return
 	}
+	if err := home.enter(); err != nil {
+		_ = w.send(message{Type: "error", Message: "cannot prepare the home of the CLI"})
+		return
+	}
+	defer home.leave()
 	if err := run(conn, s, w, root, cfg, req); err != nil {
 		_ = w.send(message{Type: "error", Message: "cannot start process"})
 	}

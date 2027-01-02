@@ -294,11 +294,11 @@ func TestWorkStatusDistinguishesRunningWaitingAndBlocked(t *testing.T) {
 			wantKind:  "ci",
 		},
 		{
-			name:      "waiting for environment",
+			name:      "waiting for the owner: no staging environment to publish to",
 			stage:     "staging",
 			item:      board.Item{Repo: testRepo, Stage: "staging", StageSince: now, Merged: true},
 			wantState: "waiting",
-			wantKind:  "environment",
+			wantKind:  "owner",
 		},
 		{
 			name:      "waiting for slot",

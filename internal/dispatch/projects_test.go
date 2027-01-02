@@ -484,6 +484,37 @@ func TestProjectsAvailablePaginationCacheOwnerFilterAndURL(t *testing.T) {
 	}
 }
 
+func TestFactoryRepositoryIsNeverAProject(t *testing.T) {
+	const factory = "octo-org/factory"
+	s, fgh, _ := newProjectFixture(t, "octo-org", []Project{{Repo: "octo-org/initial"}})
+	s.cfg.FactoryRepo = factory
+	fgh.addRepo(4242, &fakeProjectRepo{id: 1, fullName: "octo-org/repo-a", owner: "octo-org"})
+	fgh.addRepo(4242, &fakeProjectRepo{id: 2, fullName: "Octo-Org/Factory", owner: "octo-org"})
+
+	view, err := s.ListAvailableRepositories(context.Background(), true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(view.Repositories) != 1 || view.Repositories[0].Repo != "octo-org/repo-a" {
+		t.Fatalf("the repository of the factory must not be listed: %+v", view.Repositories)
+	}
+	// Typing the name does not go around the list.
+	if _, err := s.CheckProjectReadiness(context.Background(), "Octo-Org/Factory", nil); !errors.Is(err, ErrProjectForbidden) {
+		t.Fatalf("check: %v", err)
+	}
+	if _, err := s.ConnectProject(context.Background(), ConnectProjectRequest{Repo: factory}); !errors.Is(err, ErrProjectForbidden) {
+		t.Fatalf("connect: %v", err)
+	}
+	if _, err := s.StartPreparation(context.Background(), factory); err == nil || !strings.Contains(err.Error(), "própria factory") {
+		t.Fatalf("prepare: %v", err)
+	}
+
+	cfg := Config{Owner: "octo-org", AppBot: "example[bot]", Origin: "https://factory.example.com", FactoryRepo: " Octo-Org/Factory ", Projects: []Project{{Repo: factory}}}
+	if err := ValidateConfig(&cfg); err == nil || !strings.Contains(err.Error(), "repository of the factory") {
+		t.Fatalf("config: %v", err)
+	}
+}
+
 func TestProjectsArchivedRenamedAndMissingPermissions(t *testing.T) {
 	s, fgh, _ := newProjectFixture(t, "octo-org", []Project{{Repo: "octo-org/initial"}})
 

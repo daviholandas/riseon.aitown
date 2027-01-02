@@ -57,6 +57,7 @@ import {
   renderLeadTurnsSection,
   renderPlanSection,
 } from './orchestration.js';
+import { renderTaskMetrics } from './task-metrics.js';
 import {
   el,
   emptyCard,
@@ -1378,6 +1379,9 @@ export function renderDetailView(state, actions) {
     const turnsNode = renderLeadTurnsSection({ plan });
     if (turnsNode) wrap.appendChild(turnsNode);
   }
+
+  const metricsNode = renderTaskMetrics(item.metrics);
+  if (metricsNode) wrap.appendChild(metricsNode);
 
   // 2. Run history ("Execuções")
   const runs = Array.isArray(item.runs) ? item.runs : [];

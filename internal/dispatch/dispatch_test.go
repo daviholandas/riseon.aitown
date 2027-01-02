@@ -1,6 +1,7 @@
 package dispatch
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -454,6 +455,7 @@ type fakeRunner struct {
 	edit           func(string)
 	provider       string
 	reviewApproves bool
+	reviewSummary  string
 	badOutput      bool
 	extraInput     int64
 }
@@ -499,7 +501,7 @@ func (f *fakeRunner) serve(w http.ResponseWriter, r *http.Request) {
 				f.edit(p)
 			}
 		case "reviewer":
-			out.Provider, out.Summary = "zai", fmt.Sprintf(`{"role":"reviewer","summary":"Reviewed the exact head","approved":%t,"findings":[]}`, f.reviewApproves)
+			out.Provider, out.Summary = "zai", fmt.Sprintf(`{"role":"reviewer","summary":%q,"approved":%t,"findings":[]}`, cmp.Or(f.reviewSummary, "Reviewed the exact head"), f.reviewApproves)
 			out.Model = "glm-5.4"
 		}
 		if f.provider != "" {

@@ -140,9 +140,9 @@ func TestActionsLogRedirectDoesNotForwardToken(t *testing.T) {
 		}
 		return nil
 	})
-	log, ok := f.s.actionsLog(t.Context(), testRepo, check{ID: 100, HTMLURL: "https://github.com/" + testRepo + "/actions/runs/12345"})
-	if !ok || !received || log != "failure" {
-		t.Fatalf("redirect failed: %q %t %t", log, ok, received)
+	log, err := f.s.actionsLog(t.Context(), testRepo, check{ID: 100, HTMLURL: "https://github.com/" + testRepo + "/actions/runs/12345"})
+	if err != nil || !received || log != "failure" {
+		t.Fatalf("redirect failed: %q %v %t", log, err, received)
 	}
 }
 
@@ -165,5 +165,51 @@ func TestActionsLogRefusedRedirectFallsBackToAnnotations(t *testing.T) {
 	got := f.s.failureEvidence(t.Context(), testRepo, []check{{ID: 100, Name: "verify", HTMLURL: "https://github.com/" + testRepo + "/actions/runs/12345"}})
 	if !strings.Contains(got, `"log_unavailable":true`) || !strings.Contains(got, "fallback annotation") {
 		t.Fatalf("expected annotations fallback for refused redirect host, got %s", got)
+	}
+}
+
+// The log a required check points at may be of a job that only says another one failed.
+func TestFailedJobsComeBeforeTheRequiredCheck(t *testing.T) {
+	at := func(id int64, name, conclusion, run string) check {
+		return check{ID: id, Name: name, Conclusion: conclusion, HTMLURL: "https://github.com/" + strings.ToUpper(testRepo) + "/actions/runs/" + run + "/job/1"}
+	}
+	latest := map[string]check{}
+	for _, c := range []check{
+		at(5, "verify / verify", "failure", "10"), at(4, "verify / integration", "failure", "10"), at(3, "verify / slow", "timed_out", "10"),
+		at(2, "verify / unit", "success", "10"), at(1, "delivery", "skipped", "10"), at(6, "other", "failure", "11"), {ID: 7, Name: "external", Conclusion: "failure"},
+	} {
+		latest[c.Name] = c
+	}
+	names := func(checks []check) string {
+		var out []string
+		for _, c := range checks {
+			out = append(out, c.Name)
+		}
+		return strings.Join(out, ", ")
+	}
+	if got := names(failedJobs([]check{latest["verify / verify"]}, latest, testRepo)); got != "verify / slow, verify / integration, verify / verify" {
+		t.Errorf("jobs = %s", got)
+	}
+	// A required check outside GitHub Actions has no sibling.
+	if got := names(failedJobs([]check{latest["external"]}, latest, testRepo)); got != "external" {
+		t.Errorf("jobs = %s", got)
+	}
+}
+
+func TestLogExcerptIsTheEndOfTheFailedStep(t *testing.T) {
+	stamp := "2027-01-01T10:00:00.1234567Z "
+	log := "\ufeff" + stamp + "setup\n" + strings.Repeat(stamp+"Passed! 4 tests of the suite\n", 400) +
+		stamp + "coverage [FAILED]: \x1b[31m77.8%\x1b[0m is below 80%\n" + stamp + "password=abc123\n" +
+		stamp + "##[error]Process completed with exit code 1.\n" + strings.Repeat(stamp+"Post job cleanup.\n", 100)
+	got := logExcerpt(log)
+	want := "\ncoverage [FAILED]: 77.8% is below 80%\npassword=[REDACTED]\n##[error]Process completed with exit code 1."
+	if !strings.HasSuffix(got, want) {
+		t.Errorf("end = %q", got[max(0, len(got)-300):])
+	}
+	if len(got) > maxLogExcerpt || !strings.HasPrefix(got, "Passed! 4") || strings.Contains(got, "2027-") {
+		t.Errorf("%d bytes, start = %q", len(got), got[:60])
+	}
+	if got := logExcerpt("no error line"); got != "no error line" {
+		t.Errorf("short log = %q", got)
 	}
 }

@@ -10,13 +10,10 @@ dial_timeout_seconds: 10
 idle_timeout_seconds: 60
 allowed_tailnet_hosts: []
 allowed_domains:
-  # Default Antigravity endpoint (--cloud_code_endpoint).
+  # Taken from agy 1.6.7: a signed-in session and a sign-in up to the code exchange.
+  # Default Antigravity endpoint (--cloud_code_endpoint): sessions and models.
   - daily-cloudcode-pa.googleapis.com
-  # Production Cloud Code endpoint referenced by the binary.
-  - cloudcode-pa.googleapis.com
-  # Google OAuth authorization endpoint.
-  - accounts.google.com
-  # Google OAuth token exchange, refresh and device flow (/token, /device/code).
+  # Google OAuth code exchange and token refresh. The sign-in page itself opens in the owner's browser.
   - oauth2.googleapis.com
-  # Google OAuth userinfo endpoint (/oauth2/v2/userinfo).
+  # Google OAuth userinfo.
   - www.googleapis.com

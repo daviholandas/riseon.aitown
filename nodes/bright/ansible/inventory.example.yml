@@ -57,13 +57,13 @@ all:
           # Memory all sandboxes of all runs may use together (BROKER_MAX_TOTAL_MEMORY_MB) when the agents are on.
           # Default: 5120 MiB.
           # bright_sandbox_memory_mb: 5120
-          # Memory of one run of each CLI; the measured values are about 140 / 60 / 160 MiB and agy was not
-          # measured. Defaults: claude 512, codex 256, pi 384, agy 384 MiB.
+          # Memory of one run of each CLI; the measured values are about 140 / 60 / 160 / 380 MiB (claude, codex,
+          # pi, agy). Defaults: claude 512, codex 256, pi 384, agy 512 MiB.
           # bright_agent_run_memory_mb:
           #   claude: 512
           #   codex: 256
           #   pi: 384
-          #   agy: 384
+          #   agy: 512
           # Optional limits of the runtime: a run without output for this long ends (default 10m), and a run that
           # repeats itself this often ends (default 6). Passed to the runtime only when set.
           # bright_agent_silence: 10m

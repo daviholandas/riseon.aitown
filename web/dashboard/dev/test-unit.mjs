@@ -863,7 +863,7 @@ test('stageStepper includes done and staging shows neutral waiting notice when d
   const detailUnconf = withFakeDoc(() =>
     renderDetailView({ detail: { loading: false, error: null, data: unconfItem }, projects: { data: { projects } }, route: { repo: unconfItem.repo, number: unconfItem.number } }, noop),
   );
-  assert.match(nodeText(detailUnconf), /Aguardando publicação: este projeto ainda não tem ambiente de homologação configurado\./);
+  assert.match(nodeText(detailUnconf), /ainda não tem ambiente de homologação configurado, e nada será publicado\./);
   assert.equal(collectNodes(detailUnconf).some((n) => n.className.includes('problem-panel')), false);
 
   const detailConf = withFakeDoc(() =>
@@ -883,8 +883,8 @@ test('stageStepper includes done and staging shows neutral waiting notice when d
     ),
   );
   const cards = collectNodes(boardRoot).filter((n) => n.tagName === 'article');
-  assert.equal(nodeText(cards[0]).includes('Aguardando publicação'), true);
-  assert.equal(nodeText(cards[1]).includes('Aguardando publicação'), false);
+  assert.equal(nodeText(cards[0]).includes('Homologação não configurada'), true);
+  assert.equal(nodeText(cards[1]).includes('Homologação não configurada'), false);
 });
 
 test('renderBoardView shows Pull request column between Code review and Homologação', () => {
@@ -1169,7 +1169,8 @@ test('workStatusMeta distinguishes running, waiting, blocked, and closed without
   const projects = [{ repo: 'octo-org/example', deploy_configured: false }];
   assert.equal(workStatusMeta({ repo: 'octo-org/example', stage: 'in-progress', run: { state: 'running', started_at: since } }, projects).isRunning, true);
   assert.equal(workStatusMeta({ repo: 'octo-org/example', stage: 'in-progress', run: { state: 'queued', started_at: since } }, projects).isRunning, false);
-  assert.equal(workStatusMeta({ repo: 'octo-org/example', stage: 'staging', merged: true, stage_since: since }, projects).waitKind, 'environment');
+  assert.equal(workStatusMeta({ repo: 'octo-org/example', stage: 'staging', merged: true, stage_since: since }, projects).waitKind, 'owner');
+  assert.equal(workStatusMeta({ repo: 'octo-org/example', stage: 'staging', merged: true, stage_since: since }, [{ repo: 'octo-org/example', deploy_configured: true }]).waitKind, 'environment');
   assert.equal(workStatusMeta({ repo: 'octo-org/example', stage: 'review', pr: { number: 3, checks: 'pending' }, stage_since: since }, projects).waitKind, 'ci');
   assert.equal(workStatusMeta({ repo: 'octo-org/example', stage: 'pull-request', pr: { number: 3, checks: 'passing' }, stage_since: since }, projects).waitKind, 'owner');
   assert.equal(workStatusMeta({ repo: 'octo-org/example', stage: 'in-progress', blocked: true, stage_since: since }, projects).state, 'blocked');
@@ -1184,7 +1185,7 @@ test('workStatusMeta distinguishes running, waiting, blocked, and closed without
     stage_since: since,
     merged: true,
     allowed_moves: [],
-    work_status: { state: 'waiting', wait_kind: 'environment', label: 'Aguardando publicação (sem homologação)', since },
+    work_status: { state: 'waiting', wait_kind: 'owner', label: 'Aguardando você (homologação não configurada)', since },
   };
   const runningItem = {
     repo: 'octo-org/example',
@@ -1209,7 +1210,7 @@ test('workStatusMeta distinguishes running, waiting, blocked, and closed without
   assert.ok(wCard && rCard);
   assert.equal(collectNodes(wCard).some((n) => (n.className || '').includes('live-pulse')), false, 'waiting card must not show running pulse');
   assert.equal(collectNodes(rCard).some((n) => (n.className || '').includes('live-pulse')), true, 'running card must show running pulse');
-  assert.match(nodeText(wCard), /Aguardando publicação.*desde/);
+  assert.match(nodeText(wCard), /homologação não configurada.*desde/);
 });
 
 test('detail view shows finish without staging, close task, unconfirmed stop, and closed banner', () => {
@@ -1706,4 +1707,34 @@ test('conversation hides controls without the runtime and keeps hostile text as 
 test('a run of the history that names omp is still shown', () => {
   assert.equal(agentText({ cli: 'omp', provider: 'zai', model: 'glm-5.3' }), 'omp · zai / glm-5.3');
   assert.equal(agentText({ cli: 'pi', provider: 'zai', model: 'glm-5.3' }), 'pi · zai / glm-5.3');
+});
+
+test('metrics screen shows samples, recent tasks with their time bar, and the period switch', () => {
+  const chosen = [];
+  const state = {
+    projects: { data: { projects: [{ repo: 'octo-org/example' }, { repo: 'octo-org/other' }] } },
+    metrics: {
+      loading: false,
+      error: null,
+      days: 30,
+      repo: '',
+      data: {
+        window_days: 30,
+        operations: { done: 3, first_pass_checks_pct: 33.333, first_pass_checks_sample: 3, lead_time_sample: 3, median_lead_time_hours: 2.5 },
+        usage: {},
+        tasks: [{ repo: 'octo-org/example', number: 7, title: 'Tarefa', lead_time_hours: 2.5, breakdown: { agents_hours: 1, ci_hours: 0, owner_hours: 1.5, other_hours: 0 } }],
+        nodes: [],
+      },
+    },
+  };
+  const root = withFakeDoc(() => renderMetricsView(state, { loadMetrics() {}, setMetricsFilter: (f) => chosen.push(f), openItem() {} }));
+  const text = nodeText(root);
+  assert.match(text, /1 de 3 tarefas/);
+  assert.match(text, /2 h 30 min/);
+  assert.match(text, /#7 Tarefa/);
+  assert.doesNotMatch(text, /primeira tarefa concluída/);
+  const nodes = collectNodes(root);
+  assert.equal(nodes.filter((n) => n.tagName === 'rect').length, 2);
+  assert.equal(nodes.filter((n) => n.tagName === 'button' && n.className === 'seg-btn').length, 3);
+  assert.equal(nodes.filter((n) => n.tagName === 'select').length, 1);
 });

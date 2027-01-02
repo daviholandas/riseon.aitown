@@ -33,10 +33,14 @@ RUN apt-get update \
  && apt-get install -y --no-install-recommends ca-certificates \
  && rm -rf /var/lib/apt/lists/* \
  && useradd -u 1000 -m -d /home/agent -s /bin/bash agent \
- && mkdir -p /run/agent/work /etc/aitown && chown 1000:1000 /run/agent /run/agent/work
+ && mkdir -p /run/agent/work /etc/aitown && chown 1000:1000 /run/agent /run/agent/work \
+ && mkdir -m 0755 /etc/aitown/agy
 COPY --from=cli /usr/local/bin/agy /usr/local/bin/agy
 COPY --from=host /out/agent-host /usr/local/bin/agent-host
 COPY --chmod=0644 nodes/bright/agents/clis/agy/agent.json /etc/aitown/agent.json
+# The agent definition and the settings that keep the own tools of agy out. agent-host copies them into the home
+# before each run, and the root file system is read-only.
+COPY --chmod=0644 nodes/bright/agents/clis/agy/reviewer.md nodes/bright/agents/clis/agy/settings.json /etc/aitown/agy/
 ENV HOME=/home/agent
 USER 1000:1000
 WORKDIR /home/agent

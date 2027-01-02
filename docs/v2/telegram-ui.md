@@ -56,7 +56,7 @@ Callback data never carries text, titles or repository names. A task is referred
 | `move:<ref>` | The stages the task may go to, with new one-time buttons |
 | `guide:<ref>` | The question for a guidance to the agent |
 | `agents` | Each CLI: state, work now, limits, and the roles it serves |
-| `metrics:<today\|7d\|30d>` | Runs, tokens, average time, done, interventions |
+| `metrics:<today\|7d\|30d>` | Runs, tokens and share in cache, average time, done, median lead time and wait for the owner, interventions (see [Delivery metrics](metrics.md)) |
 | `servers` | `bright` and `handover` |
 | `projects` | Connected projects |
 | `new` | Models of a new task |

@@ -91,8 +91,8 @@ func (s *Service) handleMergedDuringReview(ctx context.Context, c *card, r *reco
 	if p == nil || p.MergedAt == nil || r.Head != p.Head.SHA || (r.Pull != 0 && r.Pull != p.Number) {
 		return false, nil
 	}
-	if !r.PullMerged {
-		r.PullMerged = true
+	if !r.PullMerged || r.PullMergedAt == nil {
+		r.PullMerged, r.PullMergedAt = true, p.MergedAt
 		if err := s.save(); err != nil {
 			return true, err
 		}
@@ -501,8 +501,8 @@ func (s *Service) advanceWithHealth(ctx context.Context, c *card, runnerOK bool)
 			c.item.PR.Review = r.Review
 		}
 		if p.MergedAt != nil {
-			if !r.PullMerged {
-				r.PullMerged = true
+			if !r.PullMerged || r.PullMergedAt == nil {
+				r.PullMerged, r.PullMergedAt = true, p.MergedAt
 				if err := s.save(); err != nil {
 					return err
 				}
@@ -1657,7 +1657,7 @@ func (s *Service) checksReport(ctx context.Context, repo, sha string) (string, s
 		})
 	}
 	if len(failures) > 0 {
-		return "failing", s.failureEvidence(ctx, repo, failures), results, nil
+		return "failing", s.failureEvidence(ctx, repo, failedJobs(failures, latest, repo)), results, nil
 	}
 	return state, "", results, nil
 }
@@ -1721,9 +1721,11 @@ func (s *Service) review(ctx context.Context, c card, r *record, output roleOutp
 		}
 	}
 	if !found {
-		body := marker + "\nFactory review: " + decision + "\n\n" + output.summary + "\n\n" + output.findings
+		// GitHub may be public, and the Reviewer runs beside a login: nothing shaped like a secret leaves here.
+		head := marker + "\nFactory review: " + decision + "\n\n" + redactTraceSecrets(output.summary)
+		body := head + "\n\n" + redactTraceSecrets(output.findings)
 		if len(body) > 60<<10 {
-			body = marker + "\nFactory review: " + decision + "\n\n" + output.summary
+			body = head
 		}
 		if err = s.g.call(ctx, c.repo, "POST", pullPath(p.Number)+"/reviews", map[string]string{"event": "COMMENT", "commit_id": p.Head.SHA, "body": body}, nil); err != nil {
 			return err

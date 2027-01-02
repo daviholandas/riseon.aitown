@@ -547,8 +547,7 @@ func TestTelegramQuadroStatusMetricasAndProjeto(t *testing.T) {
 
 	// /metricas renders today's counters.
 	now := utcNow()
-	finished := now.Add(-2 * time.Minute)
-	started := finished.Add(-30 * time.Second)
+	started, finished := now, now.Add(30*time.Second) // Never yesterday, also right after midnight UTC.
 	s.mu.Lock()
 	s.state.data.Days[now.Format(time.DateOnly)] = budget{Runs: 2, Tokens: 1234}
 	s.record(testRepo, 12).Runs = []board.Run{{ID: "r1", StartedAt: started, FinishedAt: &finished}}
@@ -691,7 +690,11 @@ func TestTelegramMetricsPeriodAndProject(t *testing.T) {
 	s.record("octo-org/second", 1).Runs = []board.Run{{ID: "other", StartedAt: now.Add(-time.Hour), InputTokens: 300}}
 	s.mu.Unlock()
 	s.viewMu.Lock()
-	s.details[key(testRepo, 1)] = board.Detail{Item: board.Item{Repo: testRepo, Stage: "done", StageSince: now.Add(-time.Hour)}, Events: []board.Event{{Kind: "blocked", At: now.Add(-time.Hour)}}}
+	s.details[key(testRepo, 1)] = board.Detail{Item: board.Item{Repo: testRepo, Stage: "done"}, Facts: &board.TaskFacts{
+		History: []board.StageChange{{Stage: "done", At: now.Add(-time.Hour)}},
+		Blocks:  []board.TimeSpan{{From: now.Add(-time.Hour), To: now}},
+		Runs:    []board.Run{{ID: "recent", StartedAt: finished.Add(-time.Minute), FinishedAt: &finished}},
+	}}
 	s.viewMu.Unlock()
 	_, got := callTelegram(t, h, testTelegramOwner, 201, "metricas", "7d example")
 	for _, want := range []string{"Execuções: 1", "Tokens: 25", "1 min", "Concluídos: 1", "Intervenções: 1"} {

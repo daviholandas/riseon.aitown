@@ -61,6 +61,8 @@ type Config struct {
 	RunMemoryMB       int    `yaml:"run_memory_mb,omitempty"`
 	FactoryCIRepo     string `yaml:"factory_ci_repo,omitempty"`
 	FactoryCISHA      string `yaml:"factory_ci_sha,omitempty"`
+	// FactoryRepo is the repository of the factory itself. The App may reach it, but it is never a project.
+	FactoryRepo string `yaml:"factory_repo,omitempty"`
 }
 
 type Service struct {
@@ -188,6 +190,15 @@ func ValidateConfig(cfg *Config) error {
 			return fmt.Errorf("invalid dispatcher project %q: invalid deploy_actor %q", rawRepo, p.DeployActor)
 		}
 		seen[p.Repo] = true
+	}
+	if cfg.FactoryRepo != "" {
+		cfg.FactoryRepo = strings.ToLower(strings.TrimSpace(cfg.FactoryRepo))
+		if !validRepo(cfg.FactoryRepo) {
+			return fmt.Errorf("invalid factory_repo %q", cfg.FactoryRepo)
+		}
+		if seen[cfg.FactoryRepo] {
+			return fmt.Errorf("invalid dispatcher project %q: it is the repository of the factory", cfg.FactoryRepo)
+		}
 	}
 	if cfg.FactoryCIRepo != "" {
 		cfg.FactoryCIRepo = strings.ToLower(strings.TrimSpace(cfg.FactoryCIRepo))
@@ -414,6 +425,8 @@ type card struct {
 	liftIndex      int
 	stageEntry     timelineEntry
 	sensitiveEntry timelineEntry
+	history        []board.StageChange
+	blocks         []board.TimeSpan
 }
 
 type cachedTimeline struct {
@@ -471,6 +484,7 @@ func (s *Service) buildCard(ctx context.Context, repo string, i issue, passive, 
 	c.accepted, c.suggestBy, c.tampers = a.accepted, a.suggestBy, a.tampers
 	c.stageEntry, c.sensitiveEntry = a.stageEntry, a.sensitiveEntry
 	c.blockedLifted, c.liftIndex = a.blockedLifted, a.liftIndex
+	c.history, c.blocks = a.history, a.blocks
 	c.undetermined = a.undetermined
 	var historyAck []string
 	if len(c.undetermined) > 0 {
@@ -550,6 +564,9 @@ type audit struct {
 	sensitiveEntry timelineEntry
 	blockedLifted  bool
 	liftIndex      int
+	// history and blocks are the trusted stage changes and blocks, for the metrics.
+	history []board.StageChange
+	blocks  []board.TimeSpan
 }
 
 // unackedTampers returns the reliefs the owner has not acknowledged.
@@ -638,6 +655,18 @@ func (s *Service) audit(i issue, timeline []timelineEntry) audit {
 		if trusted {
 			if group == "stage" && (added || a.state.stage != next.stage) {
 				a.stageEntry = e
+				if n := len(a.history); n == 0 || a.history[n-1].Stage != next.stage {
+					a.history = append(a.history, board.StageChange{Stage: next.stage, At: e.Created.UTC(), ByOwner: s.owner(e.Actor.Login)})
+				}
+			}
+			if group == "blocked" {
+				open := len(a.blocks) > 0 && a.blocks[len(a.blocks)-1].To.IsZero()
+				switch {
+				case added && !open:
+					a.blocks = append(a.blocks, board.TimeSpan{From: e.Created.UTC()})
+				case !added && open:
+					a.blocks[len(a.blocks)-1].To = e.Created.UTC()
+				}
 			}
 			a.state, a.accepted = next, true
 			if group == "sensitive" {
@@ -1762,8 +1791,9 @@ func (s *Service) publishView(cards []card, unreadable map[string]bool) {
 	if s.view.Stale || notifyChanged || !sameView(s.details, details) {
 		s.signalView()
 		s.view = newView
-		s.details = details
 	}
+	// Always replaced: Facts changes without changing what the view shows.
+	s.details = details
 }
 
 const waitingText = "Sem vaga de execução ou cota diária: o item continua na etapa atual."
@@ -1885,7 +1915,7 @@ func (s *Service) entry(c card) (board.Item, board.Detail) {
 		i.AllowedMoves = []string{}
 		i.WorkStatus = s.computeWorkStatus(c, r, i)
 		slices.SortStableFunc(events, func(a, b board.Event) int { return a.At.Compare(b.At) })
-		return i, board.Detail{Item: i, Body: c.issue.Body, Runs: runs, Events: events, Messages: r.shownMessages()}
+		return i, board.Detail{Item: i, Body: c.issue.Body, Runs: runs, Events: events, Messages: r.shownMessages(), Facts: taskFacts(c, r)}
 	}
 	if len(c.undetermined) > 0 {
 		i.Blocked, i.BlockedReason = true, ptr(reasonHistory)
@@ -1952,7 +1982,7 @@ func (s *Service) entry(c card) (board.Item, board.Detail) {
 		i.WorkStatus = status
 	}
 	slices.SortStableFunc(events, func(a, b board.Event) int { return a.At.Compare(b.At) })
-	return i, board.Detail{Item: i, Body: c.issue.Body, Runs: runs, Events: events, Plan: s.planView(c, r, runs), Messages: r.shownMessages()}
+	return i, board.Detail{Item: i, Body: c.issue.Body, Runs: runs, Events: events, Plan: s.planView(c, r, runs), Messages: r.shownMessages(), Facts: taskFacts(c, r)}
 }
 
 // refreshItem republishes one item right after a write, so the board and the

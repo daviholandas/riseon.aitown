@@ -88,7 +88,7 @@ func noticeCases(title, reason string) []noticeCase {
 				f.s.projects[testRepo] = p
 				transition(with(func(i *board.Item) { i.PR = pr }), with(func(i *board.Item) { i.Stage, i.PR = "staging", pr }))(f)
 			},
-			facts: []string{"✅ PR #42 mesclado", "aguarda publicação"}, external: "Abrir PR #42", url: testPRURL},
+			facts: []string{"✅ PR #42 mesclado", "não tem homologação configurada"}, external: "Abrir PR #42", url: testPRURL},
 		{name: "blocked with reason", kind: "problem", item: true, stage: true,
 			emit: transition(base, with(func(i *board.Item) {
 				i.Blocked, i.BlockedReason = true, ptr(reasonEngineerBlocked)
