@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -150,5 +151,25 @@ func TestHousekeeperPullTextIsInert(t *testing.T) {
 	title, body := hkPullText("service-down", "abc", hkDiagnosis{Confidence: "high", Cause: "~~~\n@team fixes #1\n```", FixSummary: "x"}, []string{"docs/a.md"})
 	if strings.Contains(title, "@") || strings.Count(body, "~~~") != 4 || strings.Contains(body, "```") {
 		t.Fatalf("%s\n%s", title, body)
+	}
+}
+
+// Every code the watchdog of the factory server can write has words for the owner.
+func TestHousekeeperTitlesCoverTheWatchdog(t *testing.T) {
+	source, err := os.ReadFile("../../nodes/bright/watchdog/check.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	codes := regexp.MustCompile(`Code(?:: *| *= *)"([a-z-]+)"`).FindAllStringSubmatch(string(source), -1)
+	if len(codes) < 10 {
+		t.Fatalf("found only %d codes", len(codes))
+	}
+	for _, code := range codes {
+		if hkProblemText[code[1]] == "" {
+			t.Errorf("%q has no text", code[1])
+		}
+	}
+	if got := hkTitle(hkKindHealth, "container-stopped", "hermes"); got != "hermes parou" {
+		t.Errorf("title = %q", got)
 	}
 }

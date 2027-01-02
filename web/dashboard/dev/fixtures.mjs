@@ -2728,12 +2728,12 @@ function buildHealth(name) {
     feed_at: ago(0.01),
     open: [
       {
-        fingerprint: 'aaaa000000000001', kind: 'health', title: text('service-down · hermes'), since: ago(5),
+        fingerprint: 'aaaa000000000001', kind: 'health', title: text('hermes parou'), since: ago(5),
         detail: 'O reparo automático desistiu depois de 3 tentativa(s). Aconteceu 4 vezes em 7 dias.', tasks: [],
         investigation: 'diagnosed', can_investigate: true,
       },
       {
-        fingerprint: 'aaaa000000000002', kind: 'health', title: 'disk-high · root', since: ago(1),
+        fingerprint: 'aaaa000000000002', kind: 'health', title: 'O certificado precisa de atenção', since: ago(1),
         detail: 'Não há reparo automático para este problema.', tasks: [], investigation: '', can_investigate: true,
       },
       {
@@ -2743,12 +2743,12 @@ function buildHealth(name) {
       },
     ],
     repaired: [
-      { id: 'service-down:broker', code: 'service-down', target: 'sandbox-broker', repair: 'restart', at: ago(20) },
-      { id: 'disk-full:root', code: 'disk-full', target: 'root', repair: 'prune', at: ago(200) },
+      { id: 'container-stopped:sandbox-broker', code: 'container-stopped', target: 'sandbox-broker', title: 'sandbox-broker parou', repair: 'restart', repair_text: 'serviço reiniciado', at: ago(20) },
+      { id: 'disk', code: 'disk', target: '', title: 'O disco está quase cheio', repair: 'prune', repair_text: 'cache antigo removido', at: ago(200) },
     ],
     cases: [
       {
-        fingerprint: 'aaaa000000000001', title: text('service-down · hermes'), status: 'diagnosed', started_at: ago(3),
+        fingerprint: 'aaaa000000000001', title: text('hermes parou'), status: 'diagnosed', started_at: ago(3),
         diagnosis: {
           cause: text('O reparo reinicia o serviço antes de o volume estar pronto, então ele cai de novo.'),
           evidence: [{ where: 'nodes/bright/watchdog/repair.go:42', detail: text('Não espera o volume antes do restart.') }],
@@ -2759,7 +2759,7 @@ function buildHealth(name) {
         pull_closed: false, open: true, can_investigate: true,
       },
       {
-        fingerprint: 'aaaa000000000004', title: 'memory-pressure · host', status: 'diagnosed', started_at: ago(50),
+        fingerprint: 'aaaa000000000004', title: 'Há pouca memória livre', status: 'diagnosed', started_at: ago(50),
         diagnosis: {
           cause: 'Não ficou claro o que consumiu a memória.', evidence: [], confidence: 'low', fix: 'none', fix_summary: '',
           owner_action: 'Acompanhe o uso de memória do servidor.', tests_run: [],
@@ -2769,10 +2769,10 @@ function buildHealth(name) {
     ],
     waiting: [
       {
-        fingerprint: 'aaaa000000000001', title: text('service-down · hermes'), action: 'Revise o pull request e faça o merge se concordar.',
+        fingerprint: 'aaaa000000000001', title: text('hermes parou'), action: 'Revise o pull request e faça o merge se concordar.',
         pull_url: 'https://github.com/octo-org/factory/pull/41',
       },
-      { fingerprint: 'aaaa000000000002', title: 'disk-high · root', action: 'Confira o servidor: não há reparo automático.', pull_url: '' },
+      { fingerprint: 'aaaa000000000002', title: 'O certificado precisa de atenção', action: 'Confira o servidor: não há reparo automático.', pull_url: '' },
     ],
     solved_alone_30d: 2,
     solved_since: ago(300),

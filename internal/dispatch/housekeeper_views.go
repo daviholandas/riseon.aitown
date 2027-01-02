@@ -1,6 +1,7 @@
 package dispatch
 
 import (
+	"cmp"
 	"fmt"
 	"maps"
 	"net/http"
@@ -54,12 +55,12 @@ type healthWaitingView struct {
 
 type factoryHealthView struct {
 	// FeedKnown is false when the state of the server is unknown, which is not the same as healthy.
-	FeedKnown bool                `json:"feed_known"`
-	FeedAt    *time.Time          `json:"feed_at"`
-	Open      []healthOpenView    `json:"open"`
-	Repaired  []hkSolved          `json:"repaired"`
-	Cases     []healthCaseView    `json:"cases"`
-	Waiting   []healthWaitingView `json:"waiting"`
+	FeedKnown bool                 `json:"feed_known"`
+	FeedAt    *time.Time           `json:"feed_at"`
+	Open      []healthOpenView     `json:"open"`
+	Repaired  []healthRepairedView `json:"repaired"`
+	Cases     []healthCaseView     `json:"cases"`
+	Waiting   []healthWaitingView  `json:"waiting"`
 	// SolvedAlone counts the repairs of the last 30 days; null when the feed was never read.
 	SolvedAlone  *int       `json:"solved_alone_30d"`
 	SolvedSince  *time.Time `json:"solved_since"`
@@ -78,10 +79,49 @@ func hkTitle(kind, code, target string) string {
 		}
 		return "Tarefa parada: " + truncateRunes(target, 160)
 	}
-	if target == "" {
+	text := hkProblemText[code]
+	switch {
+	case text == "" && target == "":
 		return code
+	case text == "":
+		return code + " · " + target
+	case strings.HasPrefix(code, "container-"):
+		return target + " " + text
 	}
-	return code + " · " + target
+	return text
+}
+
+// hkProblemText and hkRepairText say the codes of the watchdog in plain words.
+var hkProblemText = map[string]string{
+	"container-stopped":   "parou",
+	"container-missing":   "está ausente",
+	"container-unhealthy": "falhou na verificação",
+	"container-loop":      "reinicia repetidamente",
+	"container-oom":       "parou por falta de memória",
+	"container-probe":     "não responde",
+	"docker":              "O Docker não responde",
+	"disk":                "O disco está quase cheio",
+	"memory":              "Há pouca memória livre",
+	"oom":                 "Um processo foi encerrado por falta de memória",
+	"backup":              "O backup está atrasado",
+	"restore":             "O teste de restauração está atrasado",
+	"units":               "Há serviços do sistema com falha",
+	"certificate":         "O certificado precisa de atenção",
+	"tailscale":           "O Tailscale está desconectado",
+	"clock":               "O relógio está fora de sincronia",
+	"reboot":              "O servidor precisa reiniciar",
+}
+
+var hkRepairText = map[string]string{
+	"restart":   "serviço reiniciado",
+	"prune":     "cache antigo removido",
+	"prune-all": "cache removido",
+}
+
+type healthRepairedView struct {
+	hkSolved
+	Title      string `json:"title"`
+	RepairText string `json:"repair_text"`
 }
 
 func (s *Service) hkPullURL(number int) string {
@@ -127,7 +167,7 @@ func (s *Service) factoryHealth(now time.Time) factoryHealthView {
 	defer s.mu.Unlock()
 	h := s.hkStateLocked()
 	facts := s.hkFactsLocked(feed, known)
-	v := factoryHealthView{FeedKnown: known, Open: []healthOpenView{}, Repaired: []hkSolved{}, Cases: []healthCaseView{}, Waiting: []healthWaitingView{}}
+	v := factoryHealthView{FeedKnown: known, Open: []healthOpenView{}, Repaired: []healthRepairedView{}, Cases: []healthCaseView{}, Waiting: []healthWaitingView{}}
 	if known {
 		v.FeedAt = &feed.At
 	}
@@ -211,7 +251,9 @@ func (s *Service) factoryHealth(now time.Time) factoryHealthView {
 	}
 	for i := len(h.Solved) - 1; i >= 0; i-- {
 		if h.Solved[i].At.After(now.Add(-hkSolvedKept)) {
-			v.Repaired = append(v.Repaired, h.Solved[i])
+			solved := h.Solved[i]
+			v.Repaired = append(v.Repaired, healthRepairedView{solved, hkTitle(hkKindHealth, solved.Code, solved.Target),
+				cmp.Or(hkRepairText[solved.Repair], solved.Repair)})
 		}
 	}
 	if !h.Since.IsZero() {

@@ -125,8 +125,8 @@ export function renderHealthView(state, actions) {
                 el(
                   'li',
                   null,
-                  el('span', { class: 'health-title', text: [row.code, row.target].filter(Boolean).join(' · ') }),
-                  el('span', { class: 'muted-text', text: [row.repair || 'voltou sozinho', formatDateTime(row.at)].join(' · ') }),
+                  el('span', { class: 'health-title', text: row.title }),
+                  el('span', { class: 'muted-text', text: [row.repair_text || 'voltou sozinho', formatDateTime(row.at)].join(' · ') }),
                 ),
               ),
             ),
