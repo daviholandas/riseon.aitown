@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/daviholandas/riseon.aitown/internal/board"
+	"github.com/daviholandas/riseon.aitown/internal/store"
 )
 
 const (
@@ -129,7 +130,7 @@ func (a *coordinatorAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(400)
 			return
 		}
-		reply(w, 200, a.action(r.Context(), req, now))
+		reply(w, 200, a.action(withOrigin(r.Context(), actorLead, sourceTelegram), req, now))
 	}
 }
 
@@ -465,6 +466,7 @@ func (a *coordinatorAPI) retry(ctx context.Context, c *card, rec *record, item b
 	}
 	rec.BlockedReason = ""
 	c.item.Blocked = false
+	s.tellLocked(ctx, store.Event{Task: key(c.repo, c.issue.Number), Kind: "retried"})
 	s.signalWake()
 	return ""
 }
