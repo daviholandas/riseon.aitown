@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added (readiness check before Pronto, #181)
+- **No task enters Pronto without the information it needs.** In Refinamento the Lead always checks readiness (including bugs and small tasks, criteria only) and asks structured questions in `readiness.questions`, saved as state with `POST .../readiness/answers`. There is no bypass through `moves()`, Telegram, or `stage:ready` on GitHub.
+- **No loop and safe edits:** at most two rounds of questions; a third round writes the specification with missing items as risks and waits for owner approval. Editing the text invalidates the check via one shared path and closes open questions; returning a task to Refinamento or Backlog resets the check while keeping former answers.
+- **Telegram and metrics:** questions arrive in one message and are answered one by one with confirmation (sensitive tasks link to the dashboard). Task metrics count `missing_info_stops` and `readiness_rounds`.
+
+### Added (life cycle of a task, #180)
+- **Send a task back** to Refinamento, Em desenvolvimento or Backlog, always with a reason. It starts a new round and the former one stays recorded. The owner can keep the code or start from the default branch again, with no force push. In Refinamento the Lead waits until the owner asks for it (`POST .../refine`).
+- **Edit, archive, delete and follow up:** an edit in Pronto goes back to Refinamento and needs a new approval. Only a task that never ran can be deleted, the others are archived and keep their metrics. A finished task does not go back: it creates a new one linked to it.
+- **Telegram:** **Devolver**, **Refinar** and **Arquivar** with confirmation. Sensitive tasks link to the dashboard.
+
 ### Added (factory database, #179)
 - **One SQLite database** (`factory.db`) keeps the tasks, the state and the settings of the dashboard instead of five JSON files. The files are imported once at the first start and kept in `before-database/`. An older dispatcher refuses the moved state.
 - **History:** who changed a task or a setting, when, from where and why, and the texts of a task. It is only added to. Read it with `GET /api/v1/items/{owner}/{repo}/{number}/history`, `.../versions` and `GET /api/v1/history`.

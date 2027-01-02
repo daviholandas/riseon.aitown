@@ -255,7 +255,13 @@ func TestWakeStartsReadyCardWithoutWaitingForInterval(t *testing.T) {
 		f.s.Run(ctx, 15*time.Second)
 	}()
 
-	// Wait briefly for initial Tick to settle.
+	// Wait briefly for initial Tick to settle, then mark readiness passed.
+	f.s.mu.Lock()
+	f.s.record(testRepo, 12).Readiness = &readinessState{
+		State: board.ReadinessReady, Digest: contentVersion(f.f.i), CheckedTitle: f.f.i.Title, CheckedBody: f.f.i.Body, UpdatedAt: utcNow(),
+	}
+	_ = f.s.save()
+	f.s.mu.Unlock()
 	time.Sleep(50 * time.Millisecond)
 
 	start := time.Now()
@@ -359,6 +365,12 @@ func TestTokenLimitBlocksViaWakeWithoutWaitingForInterval(t *testing.T) {
 		f.s.Run(ctx, 15*time.Second)
 	}()
 
+	f.s.mu.Lock()
+	f.s.record(testRepo, 12).Readiness = &readinessState{
+		State: board.ReadinessReady, Digest: contentVersion(f.f.i), CheckedTitle: f.f.i.Title, CheckedBody: f.f.i.Body, UpdatedAt: utcNow(),
+	}
+	_ = f.s.save()
+	f.s.mu.Unlock()
 	time.Sleep(50 * time.Millisecond)
 
 	if r := httpFixture(f, "POST", itemAPI+"/move", `{"from":"backlog","to":"ready"}`, cookie, true); r.Code != 200 {

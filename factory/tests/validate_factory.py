@@ -240,6 +240,18 @@ PLAN_PART = {
     "token_budget": 1,
 }
 
+VALID_READINESS = {
+    "goal": "ok",
+    "criteria": "ok",
+    "verification": "ok",
+    "access_and_data": "ok",
+    "dependencies": "ok",
+    "risks": "ok",
+    "size": "ok",
+    "checked": ["AGENTS.md"],
+    "questions": [],
+}
+
 
 def check_schemas_and_examples() -> None:
     schemas_dir = FACTORY / "schemas"
@@ -311,6 +323,7 @@ def check_schemas_and_examples() -> None:
                 "spec_markdown": None,
                 "acceptance_criteria": ["c1"],
                 "owner_questions": [],
+                "readiness": VALID_READINESS,
                 "sensitive": False,
                 "sensitive_reasons": [],
             },
@@ -325,10 +338,25 @@ def check_schemas_and_examples() -> None:
                 "spec_markdown": None,
                 "acceptance_criteria": ["c1"],
                 "owner_questions": [],
+                "readiness": VALID_READINESS,
                 "sensitive": True,
                 "sensitive_reasons": [],
             },
             "sensitive=true without sensitive_reasons must fail",
+        ),
+        (
+            "architect-lead",
+            {
+                "role": "architect-lead",
+                "summary": "s",
+                "spec_path": None,
+                "spec_markdown": None,
+                "acceptance_criteria": ["c1"],
+                "owner_questions": [],
+                "sensitive": False,
+                "sensitive_reasons": [],
+            },
+            "missing readiness must fail",
         ),
         *(
             (
@@ -340,6 +368,53 @@ def check_schemas_and_examples() -> None:
                     "spec_markdown": None,
                     "acceptance_criteria": ["c1"],
                     "owner_questions": [],
+                    "readiness": VALID_READINESS | change,
+                    "sensitive": False,
+                    "sensitive_reasons": [],
+                },
+                desc,
+            )
+            for change, desc in (
+                ({"goal": "maybe"}, "invalid readiness topic status must fail"),
+                ({"checked": []}, "empty readiness.checked must fail"),
+                (
+                    {
+                        "questions": [
+                            {
+                                "id": "Bad Id",
+                                "topic": "goal",
+                                "question": "What?",
+                            }
+                        ]
+                    },
+                    "invalid readiness question id must fail",
+                ),
+                (
+                    {
+                        "questions": [
+                            {
+                                "id": "q1",
+                                "topic": "goal",
+                                "question": "Which?",
+                                "options": ["a", "b", "c", "d", "e"],
+                            }
+                        ]
+                    },
+                    "more than 4 readiness question options must fail",
+                ),
+            )
+        ),
+        *(
+            (
+                "architect-lead",
+                {
+                    "role": "architect-lead",
+                    "summary": "s",
+                    "spec_path": None,
+                    "spec_markdown": None,
+                    "acceptance_criteria": ["c1"],
+                    "owner_questions": [],
+                    "readiness": VALID_READINESS,
                     "sensitive": False,
                     "sensitive_reasons": [],
                     "division_reason": bad_reason,
@@ -362,6 +437,7 @@ def check_schemas_and_examples() -> None:
                     "spec_markdown": None,
                     "acceptance_criteria": ["c1"],
                     "owner_questions": [],
+                    "readiness": VALID_READINESS,
                     "sensitive": False,
                     "sensitive_reasons": [],
                     "plan": {"contract": "c", "parts": [{**PLAN_PART, **change}]},

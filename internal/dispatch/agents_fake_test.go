@@ -145,7 +145,7 @@ func (f *fakeAgents) serve(hermes bool) http.HandlerFunc {
 	}
 }
 
-const agentSpecOutput = `{"role":"architect-lead","summary":"Spec ready","spec_path":"specs/spec.md","spec_markdown":"Plan the change","acceptance_criteria":["Exercise the behavior"],"owner_questions":[],"sensitive":false,"sensitive_reasons":[],"division_reason":"A tarefa é pequena e sequencial, então um agente resolve tudo."}`
+const agentSpecOutput = `{"role":"architect-lead","summary":"Spec ready","spec_path":"specs/spec.md","spec_markdown":"Plan the change","acceptance_criteria":["Exercise the behavior"],"owner_questions":[],"readiness":{"goal":"ok","criteria":"ok","verification":"ok","access_and_data":"ok","dependencies":"ok","risks":"ok","size":"ok","checked":["AGENTS.md"],"questions":[]},"sensitive":false,"sensitive_reasons":[],"division_reason":"A tarefa é pequena e sequencial, então um agente resolve tudo."}`
 
 func (f *fakeAgents) start(w http.ResponseWriter, r *http.Request, hermes bool) {
 	var seen seenRun

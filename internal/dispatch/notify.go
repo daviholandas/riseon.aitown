@@ -654,6 +654,9 @@ func (s *Service) emitItemTransitionLocked(item board.Item, prev notifiedItem, p
 		n.external = tgview.Button{Label: "Abrir PR de produção", URL: safeNotifyHTTPSURL(cur.ProductionPRURL)}
 		return s.enqueueNoticeLocked("needs_owner", n, false, now)
 
+	case cur.OwnerAction == "answer_readiness" && s.emitReadinessNoticeLocked(item, r, now):
+		return true
+
 	case cur.OwnerAction == "approve_spec" && prev.OwnerAction != "approve_spec":
 		n.icon = "📝"
 		switch {

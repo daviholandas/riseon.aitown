@@ -35,6 +35,8 @@ type metricsOperations struct {
 	StageHours            map[string]*float64 `json:"stage_hours"`
 	DeploysFailed         *int                `json:"deploys_failed"` // the factory has no deployment data
 	OwnerInterventions    int                 `json:"owner_interventions"`
+	Returns               int                 `json:"returns"`
+	ReturnsByFrom         map[string]int      `json:"returns_by_from,omitempty"`
 	ProviderSwitches      *int                `json:"provider_switches"`
 }
 
@@ -104,9 +106,13 @@ func (s *Service) report(since, now time.Time, repo string) metricsReport {
 
 	s.mu.Lock()
 	var runs []board.Run
+	archivedByKey := map[string]board.Detail{}
 	for k, r := range s.state.data.Items {
 		if owner, _ := splitKey(k); sameRepo(owner) {
 			runs = append(runs, uniqueRuns(r.allRuns())...)
+			if r.Archived != nil && r.Archived.Facts != nil {
+				archivedByKey[k] = board.Detail{Item: r.Archived.Item, Facts: r.Archived.Facts}
+			}
 		}
 	}
 	budgets := map[string]budget{}
@@ -121,12 +127,19 @@ func (s *Service) report(since, now time.Time, repo string) metricsReport {
 
 	s.viewMu.RLock()
 	var details []board.Detail
-	for _, d := range s.details {
+	seen := map[string]bool{}
+	for k, d := range s.details {
 		if d.Facts != nil && sameRepo(d.Repo) {
 			details = append(details, d)
+			seen[k] = true
 		}
 	}
 	s.viewMu.RUnlock()
+	for k, d := range archivedByKey {
+		if !seen[k] {
+			details = append(details, d)
+		}
+	}
 
 	usage(&out, runs, budgets, since, now, repo == "")
 	delivery(&out, details, since, now)
@@ -216,6 +229,15 @@ func delivery(out *metricsReport, details []board.Detail, since, now time.Time) 
 		for _, b := range f.Blocks {
 			if !b.From.Before(since) {
 				o.OwnerInterventions++
+			}
+		}
+		for _, ret := range f.Returns {
+			if !ret.At.Before(since) {
+				o.Returns++
+				if o.ReturnsByFrom == nil {
+					o.ReturnsByFrom = map[string]int{}
+				}
+				o.ReturnsByFrom[ret.From]++
 			}
 		}
 		var activity time.Time

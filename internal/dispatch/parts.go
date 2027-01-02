@@ -76,7 +76,7 @@ func unitHold(c card, item *record) string {
 	case c.issue.State != "open" || !c.valid || c.item.Blocked || item.BlockPending || item.Closing != nil:
 	case len(c.undetermined) > 0 || item.tamperOpen() || len(unackedTampers(c.tampers, item.TamperAcks)) > 0:
 	case c.item.Stage != "in-progress" && c.item.Stage != "ready":
-	case item.Plan == nil || item.Plan.Stopped || item.Plan.Replan != "" || item.Return != "":
+	case item.Plan == nil || item.Plan.Stopped || item.Plan.Replan != "" || item.isReturning():
 	default:
 		return ""
 	}

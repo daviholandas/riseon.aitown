@@ -335,6 +335,9 @@ func TestTelegramMoverReadyApprovalAndSensitiveRefusal(t *testing.T) {
 	s.mu.Lock()
 	rec := s.record(testRepo, 12)
 	rec.LeadDone = true
+	rec.Readiness = &readinessState{
+		State: board.ReadinessReady, Digest: contentVersion(fake.i), CheckedTitle: fake.i.Title, CheckedBody: fake.i.Body, UpdatedAt: utcNow(),
+	}
 	s.mu.Unlock()
 
 	// 1. Unrefined feature is refused with dashboard link.
@@ -360,6 +363,9 @@ func TestTelegramMoverReadyApprovalAndSensitiveRefusal(t *testing.T) {
 	// 3. Mentioning a sensitive path (including ../ traversal) is refused.
 	origBody := fake.i.Body
 	fake.i.Body = origBody + "\nAdjust src/../auth/main.txt\n"
+	s.mu.Lock()
+	rec.Readiness.Digest = contentVersion(fake.i)
+	s.mu.Unlock()
 	_, rep = callTelegram(t, h, testTelegramOwner, 3, "mover", testRepo+" 12 pronto")
 	if confirmation(rep) != "" || !strings.Contains(rep.Text, "painel") {
 		t.Fatalf("sensitive path traversal should be refused: %+v", rep)
@@ -367,11 +373,17 @@ func TestTelegramMoverReadyApprovalAndSensitiveRefusal(t *testing.T) {
 
 	// 4. "## Sensitive paths and risks" section is refused.
 	fake.i.Body = origBody + "\n## Sensitive paths and risks\n- touches tokens\n"
+	s.mu.Lock()
+	rec.Readiness.Digest = contentVersion(fake.i)
+	s.mu.Unlock()
 	_, rep = callTelegram(t, h, testTelegramOwner, 4, "mover", testRepo+" 12 pronto")
 	if confirmation(rep) != "" || !strings.Contains(rep.Text, "painel") {
 		t.Fatalf("sensitive section should be refused: %+v", rep)
 	}
 	fake.i.Body = origBody
+	s.mu.Lock()
+	rec.Readiness.Digest = contentVersion(fake.i)
+	s.mu.Unlock()
 
 	// 5. type:security is refused.
 	fake.labels([]string{"stage:refining", "type:security", "priority:medium"}, testOwner)
@@ -404,11 +416,14 @@ func TestTelegramMoverReadyApprovalAndSensitiveRefusal(t *testing.T) {
 	}
 	fake.i.Body += "\nSneaky edit\n"
 	_, stale := callTelegram(t, h, testTelegramOwner, 9, "token", confirmation(prep))
-	if !strings.Contains(stale.Text, "mudou") {
+	if !strings.Contains(stale.Text, "mudou") && !strings.Contains(stale.Text, "prontidão") {
 		t.Fatalf("expected stale content refused: %+v", stale)
 	}
 
 	// 9. Expired confirmation is refused.
+	s.mu.Lock()
+	rec.Readiness.Digest = contentVersion(fake.i)
+	s.mu.Unlock()
 	_, expPrep := callTelegram(t, h, testTelegramOwner, 10, "mover", testRepo+" 12 pronto")
 	if confirmation(expPrep) == "" {
 		t.Fatalf("expected valid prepare: %+v", expPrep)
@@ -455,12 +470,22 @@ func TestTelegramMoverReadyApprovalAndSensitiveRefusal(t *testing.T) {
 func TestTelegramMoverReadyRollbackAndDailyCap(t *testing.T) {
 	s, fake, h, _, _ := newTelegramTestService(t)
 
-	// Non-feature bug approved via Telegram records TelegramReady; subsequent edit blocks authorizedReady.
+	// Non-feature bug refused before readiness check, allowed once readiness passed.
 	fake.i.Labels = []label{{Name: "stage:backlog"}, {Name: "type:bug"}, {Name: "priority:medium"}}
 	fake.timeline = append(fake.timeline,
 		timelineEntry{ID: 100, Event: "labeled", Label: label{Name: "type:bug"}, Actor: &identity{testOwner}, Created: utcNow().Add(-10 * time.Minute)},
 		timelineEntry{ID: 101, Event: "labeled", Label: label{Name: "stage:backlog"}, Actor: &identity{testOwner}, Created: utcNow().Add(-9 * time.Minute)},
 	)
+	_, refusedPrep := callTelegram(t, h, testTelegramOwner, 1, "mover", testRepo+" 12 pronto")
+	if confirmation(refusedPrep) != "" || !strings.Contains(refusedPrep.Text, "prontidão") {
+		t.Fatalf("expected bug move before readiness to be refused: %+v", refusedPrep)
+	}
+	s.mu.Lock()
+	s.record(testRepo, 12).Readiness = &readinessState{
+		State: board.ReadinessReady, Digest: contentVersion(fake.i), CheckedTitle: fake.i.Title, CheckedBody: fake.i.Body, UpdatedAt: utcNow(),
+	}
+	_ = s.save()
+	s.mu.Unlock()
 	_, prep := callTelegram(t, h, testTelegramOwner, 1, "mover", testRepo+" 12 pronto")
 	if confirmation(prep) == "" {
 		t.Fatalf("expected valid bug prepare: %+v", prep)
@@ -600,7 +625,11 @@ func TestTelegramPhoneShortcutsButtonsAndPausedReady(t *testing.T) {
 		timelineEntry{ID: 101, Event: "labeled", Label: label{Name: "stage:refining"}, Actor: &identity{testOwner}, Created: utcNow().Add(-9 * time.Minute)},
 	)
 	s.mu.Lock()
-	s.record(testRepo, 12).LeadDone = true
+	rec := s.record(testRepo, 12)
+	rec.LeadDone = true
+	rec.Readiness = &readinessState{
+		State: board.ReadinessReady, Digest: contentVersion(fake.i), CheckedTitle: fake.i.Title, CheckedBody: fake.i.Body, UpdatedAt: utcNow(),
+	}
 	s.mu.Unlock()
 
 	// Single project: /nova erro omits repository line in copyable template.

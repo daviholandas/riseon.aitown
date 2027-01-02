@@ -454,7 +454,7 @@ func (s *Service) card(ctx context.Context, repo string, i issue, passive bool) 
 func (s *Service) buildCard(ctx context.Context, repo string, i issue, passive, muHeld bool) (card, error) {
 	c := card{repo: repo, issue: i, valid: true, item: board.Item{Repo: repo, Number: i.Number, Title: i.Title,
 		URL: "https://github.com/" + repo + issuePath(i.Number), Stage: "backlog", Author: i.User.Login,
-		CreatedAt: i.Created.UTC(), UpdatedAt: i.Updated.UTC(), StageSince: i.Created.UTC(), AllowedMoves: []string{}}}
+		CreatedAt: i.Created.UTC(), UpdatedAt: i.Updated.UTC(), StageSince: i.Created.UTC(), AllowedMoves: []string{}, AllowedActions: []string{}}}
 	k := key(repo, i.Number)
 	s.timelineMu.Lock()
 	cached := s.timelineByIssue[k]
@@ -813,8 +813,7 @@ func needsApproval(c card) bool {
 }
 
 func recordsApproval(c card, r *record) bool {
-	return needsApproval(c) || (c.item.Blocked && r != nil &&
-		(r.BlockedReason == reasonSensitive || r.BlockedReason == reasonApproval))
+	return recordsApprovalFor(c, r)
 }
 
 func hasSpec(c card) bool {
@@ -844,7 +843,7 @@ func (s *Service) authorizedReady(ctx context.Context, c card, r *record) (strin
 	if err != nil {
 		return "", err
 	}
-	if !needsApproval(c) {
+	if !needsApprovalFor(c, r) {
 		if r.TelegramReady != "" && r.TelegramReady != digest {
 			e := c.stageEntry
 			if e.Actor == nil || !s.owner(e.Actor.Login) || e.Label.Name != "stage:ready" || !e.Created.After(updated) {
@@ -880,6 +879,10 @@ func (s *Service) authorizedReady(ctx context.Context, c card, r *record) (strin
 // stage change decided on an older read. A stage change adds the new label
 // first, so the item is never without a stage.
 func (s *Service) labels(ctx context.Context, c card, to string, add, remove []string) error {
+	return s.applyLabels(ctx, c, to, add, remove, true)
+}
+
+func (s *Service) applyLabels(ctx context.Context, c card, to string, add, remove []string, recordHistory bool) error {
 	current := map[string]bool{}
 	for _, l := range c.issue.Labels {
 		current[l.Name] = true
@@ -943,6 +946,9 @@ func (s *Service) labels(ctx context.Context, c card, to string, add, remove []s
 	if to != "" {
 		slog.Info("item moved", "repo", c.repo, "issue", c.issue.Number, "stage", to)
 	}
+	if !recordHistory {
+		return nil
+	}
 	changed := false
 	if to != "" && to != c.item.Stage {
 		s.tellLocked(ctx, store.Event{Task: key(c.repo, c.issue.Number), Kind: "moved", From: c.item.Stage, To: to})
@@ -964,11 +970,14 @@ func (s *Service) labels(ctx context.Context, c card, to string, add, remove []s
 	return nil
 }
 
-// specReady reports whether Pronto is reachable: a feature needs its
-// specification, and anything sensitive or untyped needs the owner's approval.
-func specReady(c card) bool {
+// specReady reports whether Pronto is reachable: the readiness check must have passed for this text,
+// a feature needs its specification, and anything sensitive, untyped or forced waits for approval.
+func specReady(c card, r *record) bool {
+	if !readinessPassed(c, r) {
+		return false
+	}
 	feature := c.item.Type != nil && *c.item.Type == "feature"
-	awaitingLead := c.item.Stage == "refining" && !c.item.Blocked && needsApproval(c)
+	awaitingLead := c.item.Stage == "refining" && !c.item.Blocked && needsApprovalFor(c, r)
 	return (!feature && !awaitingLead) || hasSpec(c)
 }
 
@@ -982,12 +991,23 @@ func moves(c card, r *record) []string {
 	}
 	if c.item.Blocked {
 		if r != nil && (r.BlockedReason == reasonSensitive || r.BlockedReason == reasonApproval) &&
-			slices.Contains([]string{"ready", "in-progress", "refining", "review", "pull-request"}, c.item.Stage) && specReady(c) {
-			return []string{"ready"}
+			slices.Contains([]string{"ready", "in-progress", "refining", "review", "pull-request"}, c.item.Stage) {
+			if specReady(c, r) {
+				return []string{"ready"}
+			}
+			if !readinessPassed(c, r) {
+				return []string{"refining"}
+			}
 		}
 		if r != nil && (r.BlockedReason == reasonRevisions || r.BlockedReason == reasonPlanInvalid) {
 			// The owner decides whether the work starts over: back to Refinamento.
 			return []string{"refining"}
+		}
+		return m
+	}
+	if r != nil && r.OwnerTurn {
+		if c.item.Stage == "refining" {
+			return []string{"backlog"}
 		}
 		return m
 	}
@@ -996,7 +1016,7 @@ func moves(c card, r *record) []string {
 		// Refinamento and approve it again. The approval is recorded by the move
 		// itself, so it is never waived, and a feature without its specification
 		// cannot be approved at all.
-		if c.item.Stage == "refining" && specReady(c) {
+		if c.item.Stage == "refining" && specReady(c, r) {
 			return []string{"ready"}
 		}
 		return m
@@ -1009,7 +1029,7 @@ func moves(c card, r *record) []string {
 	case "ready":
 		m = append(m, "backlog", "refining")
 	}
-	if (c.item.Stage == "backlog" || c.item.Stage == "refining") && specReady(c) {
+	if (c.item.Stage == "backlog" || c.item.Stage == "refining") && specReady(c, r) {
 		m = append(m, "ready")
 	}
 	return m
@@ -1044,11 +1064,16 @@ func (s *Service) Tick(ctx context.Context) {
 				continue
 			}
 			k := key(project.Repo, i.Number)
-			seen[k] = true
 			s.mu.Lock()
 			rec := s.state.data.Items[k]
+			archived := rec != nil && rec.Archived != nil
+			_, isDeleted := s.state.data.Deleted[k]
 			hasActive := rec != nil && (rec.busy() || rec.Closing != nil)
 			s.mu.Unlock()
+			if archived || (isDeleted && i.State == "closed") {
+				continue
+			}
+			seen[k] = true
 			passive := !hasActive && !slices.ContainsFunc(i.Labels, func(l label) bool {
 				return strings.HasPrefix(l.Name, "stage:") && l.Name != "stage:backlog" && l.Name != "stage:done"
 			})
@@ -1201,6 +1226,18 @@ func (s *Service) Tick(ctx context.Context) {
 			s.mu.Unlock()
 			continue
 		}
+		if _, isDeleted := s.state.data.Deleted[k]; isDeleted && c.issue.State == "open" {
+			if err := s.reopenDeletedLocked(ctx, c); err != nil {
+				slog.Warn("dispatcher could not reopen deleted issue", "repo", c.repo, "issue", c.issue.Number, "error", err)
+				unreadable[k] = true
+				s.mu.Unlock()
+				continue
+			}
+			if s.phaseWake {
+				tickWake = true
+			}
+			s.phaseWake = false
+		}
 		if c.issue.State != "open" && s.state.data.Items[k] == nil {
 			s.mu.Unlock()
 			freshCards = append(freshCards, *c)
@@ -1213,8 +1250,13 @@ func (s *Service) Tick(ctx context.Context) {
 			tickWake = true
 		}
 		s.phaseWake = false
+		recAfter := s.state.data.Items[k]
+		_, deletedAfter := s.state.data.Deleted[k]
+		skip := (recAfter != nil && recAfter.Archived != nil) || (deletedAfter && recAfter == nil)
 		s.mu.Unlock()
-		freshCards = append(freshCards, *c)
+		if !skip {
+			freshCards = append(freshCards, *c)
+		}
 	}
 
 	if s.tickParts(ctx, freshCards, tickStart) {
@@ -1424,7 +1466,7 @@ func ghost(k string, r *record) (board.Item, board.Detail) {
 		item = *r.LastItem
 	}
 	item.Blocked, item.BlockedReason, item.OwnerAction = false, nil, nil
-	item.Removed, item.NeedsOwner, item.AllowedMoves = true, false, []string{}
+	item.Removed, item.NeedsOwner, item.AllowedMoves, item.AllowedActions = true, false, []string{}, []string{}
 	runs := append([]board.Run{}, r.Runs...)
 	events := []board.Event{{At: r.Vanished, Kind: "comment", Text: vanishedText}}
 	for _, run := range runs {
@@ -1583,7 +1625,7 @@ func (s *Service) startRun(ctx context.Context, c card, r *record, role, reviewK
 	b := s.state.data.Days[day]
 	id := rand.Text()
 	id = strings.ToLower(id)
-	if len(r.Runs)-r.InfraStops >= 50 || len(r.Runs) >= 100 {
+	if roundTotal, roundNonInfra := r.roundRunCounts(); roundNonInfra >= 50 || roundTotal >= 100 {
 		s.discardCorrection(c, r)
 		return s.block(ctx, c, r, reasonRunLimit)
 	}
@@ -1637,7 +1679,7 @@ func (s *Service) startRun(ctx context.Context, c card, r *record, role, reviewK
 		attempt += r.Revision
 	}
 	startedAt := utcNow()
-	r.Runs = append(r.Runs, board.Run{ID: id, Role: role, ReviewKind: reviewKind, State: "queued", Attempt: attempt, StartedAt: startedAt})
+	r.Runs = append(r.Runs, board.Run{ID: id, Role: role, ReviewKind: reviewKind, State: "queued", Attempt: attempt, Round: r.task().currentRound(), StartedAt: startedAt})
 	changeQueued := false
 	if plan != nil {
 		run := &r.Runs[len(r.Runs)-1]
@@ -1784,6 +1826,14 @@ func (s *Service) finishRun(ctx context.Context, c card, r *record, state, reaso
 			r.RevisionRefunded = true
 		}
 	}
+	if state == "failed" && x.Role == "lead" && r.parent == nil {
+		rd := ensureReadiness(r)
+		if rd.State != board.ReadinessQuestions {
+			rd.State = board.ReadinessChecking
+			rd.WaitReason = reason
+			rd.UpdatedAt = utcNow()
+		}
+	}
 	if block {
 		s.discardCorrection(c, r)
 	}
@@ -1863,10 +1913,16 @@ func (s *Service) publishView(cards []card, unreadable map[string]bool) {
 	details := map[string]board.Detail{}
 	present := map[string]bool{}
 	for _, c := range cards {
+		k := key(c.repo, c.issue.Number)
+		if r := s.state.data.Items[k]; r != nil && r.Archived != nil {
+			continue
+		}
+		if _, deleted := s.state.data.Deleted[k]; deleted && s.state.data.Items[k] == nil {
+			continue
+		}
 		i, d := s.entry(c)
 		items = append(items, i)
 		freshItems = append(freshItems, i)
-		k := key(c.repo, c.issue.Number)
 		details[k] = d
 		present[k] = true
 		if r := s.state.data.Items[k]; r != nil {
@@ -1881,7 +1937,10 @@ func (s *Service) publishView(cards []card, unreadable map[string]bool) {
 	s.observeNotificationsLocked(freshItems, mergedByKey, unreadable, priorRecords)
 	for k, r := range s.state.data.Items {
 		// The record of a vanished issue keeps a visible entry for a week.
-		if present[k] || unreadable[k] || r.Vanished.IsZero() || utcNow().Sub(r.Vanished) > 7*24*time.Hour {
+		if present[k] || unreadable[k] || r.Archived != nil || r.Vanished.IsZero() || utcNow().Sub(r.Vanished) > 7*24*time.Hour {
+			continue
+		}
+		if _, deleted := s.state.data.Deleted[k]; deleted {
 			continue
 		}
 		i, d := ghost(k, r)
@@ -1892,6 +1951,12 @@ func (s *Service) publishView(cards []card, unreadable map[string]bool) {
 	s.viewMu.Lock()
 	defer s.viewMu.Unlock()
 	for k := range unreadable {
+		if r := s.state.data.Items[k]; r != nil && r.Archived != nil {
+			continue
+		}
+		if _, deleted := s.state.data.Deleted[k]; deleted {
+			continue
+		}
 		if previous, ok := s.details[k]; ok {
 			items = append(items, previous.Item)
 			details[k] = previous
@@ -1956,6 +2021,9 @@ func (s *Service) entry(c card) (board.Item, board.Detail) {
 		}
 		runs = append(runs, r.allRuns()...)
 		for idx := range runs {
+			if runs[idx].Round == 0 {
+				runs[idx].Round = 1
+			}
 			if runs[idx].Summary != nil {
 				runs[idx].Summary = ptr(sanitizeTraceText(*runs[idx].Summary, traceMaxOutputBytes))
 			}
@@ -2022,7 +2090,32 @@ func (s *Service) entry(c card) (board.Item, board.Detail) {
 			}
 		}
 	}
+	var related []board.RelatedTask
+	if r != nil && len(r.Related) > 0 {
+		related = slices.Clone(r.Related)
+	}
 	i.AllowedMoves = moves(c, r)
+	i.AllowedReturns = allowedReturns(c, r)
+	i.AllowedActions = allowedActions(c, r)
+	i.Readiness = r.readinessSummary()
+	if r != nil {
+		if round := r.currentRound(); round > 1 {
+			i.Round = round
+		}
+		i.OwnerTurn = r.OwnerTurn && i.Stage == "refining" &&
+			r.Archived == nil && r.Deleting == nil && r.Closing == nil && r.Closed == nil && !r.isReturning()
+		if ri := r.ReturnIntent; ri != nil {
+			i.Returning = &board.ReturnStatus{
+				From:     ri.From,
+				To:       ri.To,
+				Reason:   ri.Reason,
+				KeepCode: ri.KeepCode,
+				Error:    ri.Error,
+				At:       ri.At,
+			}
+		}
+	}
+	rounds := roundsView(c, r, runs)
 	if s.agentMode() || (r != nil && r.Division != nil) {
 		i.Division = s.divisionView(c, r)
 	}
@@ -2030,9 +2123,10 @@ func (s *Service) entry(c card) (board.Item, board.Detail) {
 	if r != nil && r.Closed != nil && c.issue.State == "closed" {
 		i.Blocked, i.BlockedReason, i.OwnerAction, i.NeedsOwner = false, nil, nil, false
 		i.AllowedMoves = []string{}
+		i.AllowedReturns = nil
 		i.WorkStatus = s.computeWorkStatus(c, r, i)
 		slices.SortStableFunc(events, func(a, b board.Event) int { return a.At.Compare(b.At) })
-		return i, board.Detail{Item: i, Body: c.issue.Body, Runs: runs, Events: events, Messages: r.shownMessages(), Facts: taskFacts(c, r)}
+		return i, board.Detail{Item: i, Body: c.issue.Body, Runs: runs, Events: events, Related: related, Messages: r.shownMessages(), Rounds: rounds, Facts: taskFacts(c, r)}
 	}
 	if len(c.undetermined) > 0 {
 		i.Blocked, i.BlockedReason = true, ptr(reasonHistory)
@@ -2043,9 +2137,14 @@ func (s *Service) entry(c card) (board.Item, board.Detail) {
 			i.Blocked, i.BlockedReason = true, ptr(tamperReason(pending[0].Actor))
 		}
 	}
+	canAnswerReadiness := r != nil && r.Readiness != nil && r.Readiness.State == board.ReadinessQuestions &&
+		len(r.Readiness.Questions) > 0 && !i.Blocked && i.Stage == "refining" &&
+		r.Archived == nil && r.Deleting == nil && r.Closing == nil && r.Closed == nil && !r.isReturning()
 	switch {
 	case len(c.undetermined) > 0:
 		i.OwnerAction = ptr("accept_history")
+	case canAnswerReadiness:
+		i.OwnerAction = ptr("answer_readiness")
 	case recordsApproval(c, r) && slices.Contains(i.AllowedMoves, "ready"):
 		i.OwnerAction = ptr("approve_spec")
 	case i.Blocked:
@@ -2053,7 +2152,7 @@ func (s *Service) entry(c card) (board.Item, board.Detail) {
 	case i.Stage == "staging" && i.ProductionPRURL != nil:
 		i.OwnerAction = ptr("approve_production")
 	}
-	i.NeedsOwner = i.OwnerAction != nil || c.suggestBy != "" || len(c.undetermined) > 0
+	i.NeedsOwner = i.OwnerAction != nil || i.OwnerTurn || c.suggestBy != "" || len(c.undetermined) > 0
 	// Classify strictly from recorded dispatcher/runner facts (never agent prose or repo text).
 	var recordedReason, fk, provider string
 	hasProblems := false
@@ -2091,6 +2190,13 @@ func (s *Service) entry(c card) (board.Item, board.Detail) {
 		}
 		i.Problem = classifyProblemWithState(recordedReason, fk, provider, hasProblems, st)
 	}
+	if i.Problem == nil && r != nil && i.Stage == "refining" && !i.Blocked {
+		if p := readinessProblem(r.Readiness); p != nil {
+			i.Problem = p
+		} else if p := readinessWaitingProblem(r.Readiness); p != nil {
+			i.Problem = p
+		}
+	}
 	// A part that failed is the Lead's to solve while the item goes on.
 	if r.planning() && !i.Blocked {
 		i.Problem = nil
@@ -2101,7 +2207,7 @@ func (s *Service) entry(c card) (board.Item, board.Detail) {
 		i.WorkStatus = status
 	}
 	slices.SortStableFunc(events, func(a, b board.Event) int { return a.At.Compare(b.At) })
-	return i, board.Detail{Item: i, Body: c.issue.Body, Runs: runs, Events: events, Plan: s.planView(c, r, runs), Messages: r.shownMessages(), Facts: taskFacts(c, r)}
+	return i, board.Detail{Item: i, Body: c.issue.Body, Runs: runs, Events: events, Related: related, Plan: s.planView(c, r, runs), Messages: r.shownMessages(), Readiness: r.readinessView(), Rounds: rounds, Facts: taskFacts(c, r)}
 }
 
 // refreshItem republishes one item right after a write, so the board and the
@@ -2118,6 +2224,15 @@ func (s *Service) refreshItem(ctx context.Context, repo string, n int, known car
 func (s *Service) publishItem(c card) board.Item {
 	item, detail := s.entry(c)
 	repo, n := item.Repo, item.Number
+	k := key(repo, n)
+	if r := s.state.data.Items[k]; r != nil && r.Archived != nil {
+		s.removeFromBoardLocked(k)
+		return item
+	}
+	if _, deleted := s.state.data.Deleted[k]; deleted && s.state.data.Items[k] == nil {
+		s.removeFromBoardLocked(k)
+		return item
+	}
 	s.viewMu.Lock()
 	defer s.viewMu.Unlock()
 	items := make([]board.Item, 0, len(s.view.Items)+1)
@@ -2134,7 +2249,7 @@ func (s *Service) publishItem(c card) board.Item {
 		items = append(items, item)
 	}
 	s.view.Items, s.view.GeneratedAt = items, utcNow()
-	s.details[key(repo, n)] = detail
+	s.details[k] = detail
 	s.signalView()
 	return item
 }

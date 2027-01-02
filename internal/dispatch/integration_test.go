@@ -7,6 +7,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/daviholandas/riseon.aitown/internal/board"
 )
 
 func itemView(s *Service, number int) (stage string, blocked bool) {
@@ -71,7 +73,13 @@ func TestFullPathWithWakeAndLongPollInterval(t *testing.T) {
 		t.Fatalf("%s: item did not reach stage %q within %v (current=%q)", label, want, timeout, got)
 	}
 
-	// Brief settle after initial tick, then move backlog -> ready via HTTP.
+	// Mark readiness passed for this bug, then move backlog -> ready via HTTP.
+	f.s.mu.Lock()
+	f.s.record(testRepo, 12).Readiness = &readinessState{
+		State: board.ReadinessReady, Digest: contentVersion(f.f.i), CheckedTitle: f.f.i.Title, CheckedBody: f.f.i.Body, UpdatedAt: utcNow(),
+	}
+	_ = f.s.save()
+	f.s.mu.Unlock()
 	time.Sleep(50 * time.Millisecond)
 	start := time.Now()
 	if r := httpFixture(f, "POST", itemAPI+"/move", `{"from":"backlog","to":"ready"}`, cookie, true); r.Code != 200 {

@@ -25,6 +25,26 @@ import (
 
 func ready(f *fixture, typ, actor string) {
 	f.f.labels([]string{"type:" + typ, "stage:ready"}, actor)
+	f.s.mu.Lock()
+	defer f.s.mu.Unlock()
+	r := f.s.record(testRepo, 12)
+	if r.Readiness == nil {
+		r.Readiness = &readinessState{
+			State:        board.ReadinessReady,
+			Digest:       contentVersion(f.f.i),
+			CheckedTitle: f.f.i.Title,
+			CheckedBody:  f.f.i.Body,
+			Check: &board.ReadinessCheck{
+				Goal: "ok", Criteria: "ok", Verification: "ok",
+				AccessAndData: "ok", Dependencies: "ok", Risks: "ok", Size: "ok",
+				Checked: []string{"AGENTS.md"},
+			},
+			UpdatedAt: utcNow(),
+		}
+		if err := f.s.save(); err != nil {
+			f.f.t.Fatal(err)
+		}
+	}
 }
 
 func TestDispatchRejectsUntrustedIssue(t *testing.T) {

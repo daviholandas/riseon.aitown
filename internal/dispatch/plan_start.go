@@ -93,7 +93,7 @@ func (s *Service) planFlow(ctx context.Context, c card, r *record, base string) 
 		}
 	}
 	if r.Pull != 0 {
-		p, err := s.g.findPull(ctx, c.repo, branch(c.issue.Number), base, s.cfg.AppBot)
+		p, err := s.findPull(ctx, c.repo, branch(c.issue.Number), base, r)
 		if err != nil {
 			return true, err
 		}

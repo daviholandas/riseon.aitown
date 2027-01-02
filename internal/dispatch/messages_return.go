@@ -18,7 +18,7 @@ const (
 	refusedNotDelivered = "O ajuste vale depois da entrega. Enquanto o agente trabalha, use orientar ou pausar."
 
 	// scopeReplanNote is the reason the Lead reads when it plans again because the owner changed the scope.
-	scopeReplanNote = "The owner changed the scope of this task. Write a revised specification that includes the change given in the instructions at the end of this prompt and keeps what still holds, or ask in owner_questions what you cannot decide."
+	scopeReplanNote = "The owner changed the scope of this task. Write a revised specification that includes the change given in the instructions at the end of this prompt and keeps what still holds, or ask in readiness.questions what you cannot decide."
 )
 
 // pauseLocked asks the run to stop so that the next one starts with the instruction. The caller saves.
@@ -57,8 +57,10 @@ func (s *Service) adjustLocked(ctx context.Context, c card, r *record, from, to 
 		return refuse(http.StatusBadRequest, "O ajuste vai para o Engenheiro.")
 	case c.item.Blocked || r.BlockPending:
 		return refuse(http.StatusConflict, "O item está bloqueado. Resolva o bloqueio antes de pedir o ajuste.")
-	case r.Return == returnScope:
+	case r.returnKind() == returnScope:
 		return refuse(http.StatusConflict, "O item está voltando para o Refinamento.")
+	case r.isReturning():
+		return refuse(http.StatusConflict, "Já há uma devolução em andamento.")
 	case r.Pull == 0 || (c.item.Stage != "review" && c.item.Stage != "pull-request" && c.item.Stage != "staging"):
 		return refuse(http.StatusConflict, refusedNotDelivered)
 	}
@@ -67,7 +69,7 @@ func (s *Service) adjustLocked(ctx context.Context, c card, r *record, from, to 
 	if err != nil {
 		return unread
 	}
-	p, err := s.g.findPull(ctx, c.repo, branch(c.issue.Number), base, s.cfg.AppBot)
+	p, err := s.findPull(ctx, c.repo, branch(c.issue.Number), base, r)
 	switch {
 	case err != nil && !errors.Is(err, errUnsafePull):
 		return unread
@@ -79,6 +81,15 @@ func (s *Service) adjustLocked(ctx context.Context, c card, r *record, from, to 
 		return refuse(http.StatusConflict, "O PR desta tarefa foi fechado.")
 	}
 	r.Return = returnAdjust
+	r.ReturnIntent = &returnIntent{
+		Kind:     returnKindAdjust,
+		From:     c.item.Stage,
+		To:       "in-progress",
+		KeepCode: true,
+		Actor:    from,
+		Source:   sourceDashboard,
+		At:       utcNow(),
+	}
 	// The review would be of a head that is about to change.
 	if x := r.Active; x != nil && x.Role == "reviewer" && x.Work != nil && !x.Stopped {
 		s.pauseLocked(x, from)
@@ -91,10 +102,21 @@ func (s *Service) changeScopeLocked(c card, r *record) error {
 	switch {
 	case c.item.Blocked || r.BlockPending:
 		return refuse(http.StatusConflict, "O item está bloqueado. Resolva o bloqueio antes de mudar o escopo.")
+	case r.isReturning() && r.returnKind() == returnKindOwner:
+		return refuse(http.StatusConflict, "Já há uma devolução em andamento.")
 	case c.item.Stage == "backlog":
 		return refuse(http.StatusConflict, "O item ainda está no Backlog. Mude o texto dele direto.")
 	}
 	r.Return = returnScope
+	r.ReturnIntent = &returnIntent{
+		Kind:     returnKindScope,
+		From:     c.item.Stage,
+		To:       "refining",
+		KeepCode: true,
+		Actor:    actorOwner,
+		Source:   sourceDashboard,
+		At:       utcNow(),
+	}
 	x := r.Active
 	if x == nil || x.Work == nil || x.Stopped {
 		return nil
@@ -121,6 +143,9 @@ func (s *Service) returnItem(ctx context.Context, c card, r *record, p *pull) er
 		s.discardCorrection(c, r)
 		r.ReadyDigest, r.ReadyAt, r.TelegramReady = "", time.Time{}, ""
 		r.LeadDone, r.ReplanNote, r.Question = false, scopeReplanNote, ""
+		if !needsApproval(c) {
+			ensureReadiness(r).AutoReady = true
+		}
 		// Work saved by the paused run is the head of the branch from now on.
 		if r.Head != "" && r.UnpublishedHead != "" && p != nil && p.Head.SHA == r.UnpublishedHead {
 			r.Head, r.UnpublishedHead = r.UnpublishedHead, ""
@@ -141,7 +166,7 @@ func (s *Service) returnItem(ctx context.Context, c card, r *record, p *pull) er
 			s.bumpItemEpochLocked(key(c.repo, c.issue.Number))
 		}
 	}
-	r.Return = ""
+	r.Return, r.ReturnIntent = "", nil
 	s.phaseWake = true
 	return s.save()
 }
@@ -149,7 +174,7 @@ func (s *Service) returnItem(ctx context.Context, c card, r *record, p *pull) er
 // planNote is why the Lead plans again, as its prompt says it.
 func (r *record) planNote() string {
 	switch {
-	case r.ReplanNote == "" || r.ReplanNote == scopeReplanNote || isDivisionReplan(r.ReplanNote):
+	case r.ReplanNote == "" || r.ReplanNote == scopeReplanNote || r.ReplanNote == returnReplanNote || r.ReplanNote == editReplanNote || isDivisionReplan(r.ReplanNote):
 		return r.ReplanNote
 	}
 	return replanPrompt + r.ReplanNote

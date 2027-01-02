@@ -15,7 +15,7 @@ credential-gateway-build:
 	@mise x go -- go build -o bin/credential-gateway ./cmd/credential-gateway
 
 cli-test:
-	@mise x go sops age -- bash -c "CGO_ENABLED=1 go vet ./... && CGO_ENABLED=1 go test -race ./..."
+	@mise x go sops age -- bash -c "CGO_ENABLED=1 go vet ./... && bash scripts/test-race.sh"
 
 cli-install:
 	@MISE_AUTO_INSTALL=false mise x go -- go install ./cmd/aitown

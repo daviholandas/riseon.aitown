@@ -537,6 +537,9 @@ func TestMovesPreventManualDragIntoPullRequest(t *testing.T) {
 	rec := f.s.record(testRepo, 12)
 	rec.BlockedReason = reasonSensitive
 	rec.BlockPending = true
+	rec.Readiness = &readinessState{
+		State: board.ReadinessReady, Digest: contentVersion(f.f.i), CheckedTitle: f.f.i.Title, CheckedBody: f.f.i.Body, UpdatedAt: utcNow(),
+	}
 	if err := f.s.save(); err != nil {
 		t.Fatal(err)
 	}

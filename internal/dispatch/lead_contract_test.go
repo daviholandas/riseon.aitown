@@ -144,8 +144,19 @@ func validLeadMap() map[string]any {
 		"spec_markdown":       "# Spec",
 		"acceptance_criteria": []string{"Given X when Y then Z."},
 		"owner_questions":     []string{},
-		"sensitive":           false,
-		"sensitive_reasons":   []string{},
+		"readiness": map[string]any{
+			"goal":            "ok",
+			"criteria":        "ok",
+			"verification":    "ok",
+			"access_and_data": "ok",
+			"dependencies":    "ok",
+			"risks":           "ok",
+			"size":            "ok",
+			"checked":         []string{"AGENTS.md"},
+			"questions":       []map[string]any{},
+		},
+		"sensitive":         false,
+		"sensitive_reasons": []string{},
 	}
 }
 

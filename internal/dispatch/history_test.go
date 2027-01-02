@@ -193,6 +193,17 @@ func TestHistoryApprovalVersionsAndMove(t *testing.T) {
 		{ID: 2, Event: "labeled", Actor: &identity{"owner"}, Label: label{"type:feature"}, Created: utcNow()},
 	}
 	cv := contentVersion(f.f.i)
+	f.s.mu.Lock()
+	f.s.record(testRepo, 12).Readiness = &readinessState{
+		State:     board.ReadinessReady,
+		Digest:    cv,
+		UpdatedAt: utcNow(),
+	}
+	if err := f.s.save(); err != nil {
+		f.s.mu.Unlock()
+		t.Fatal(err)
+	}
+	f.s.mu.Unlock()
 	res := httpFixture(f, "POST", "/api/v1/items/octo-org/example/12/move",
 		fmt.Sprintf(`{"from":"refining","to":"ready","content_version":%q}`, cv),
 		cookie, true)

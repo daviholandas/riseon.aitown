@@ -9,6 +9,21 @@
     "Signature comparison uses constant-time equality and rejects bodies over 1 MiB."
   ],
   "owner_questions": [],
+  "readiness": {
+    "goal": "ok",
+    "criteria": "ok",
+    "verification": "ok",
+    "access_and_data": "ok",
+    "dependencies": "ok",
+    "risks": "ok",
+    "size": "ok",
+    "checked": [
+      "src/auth/webhook.go",
+      "src/http/handler.go",
+      "github_read: issues and checks"
+    ],
+    "questions": []
+  },
   "sensitive": true,
   "sensitive_reasons": [
     "Modifies inbound authentication middleware in src/auth/webhook.go."

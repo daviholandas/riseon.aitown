@@ -205,6 +205,12 @@ func (f *fakeGitHub) issueRequest(w http.ResponseWriter, r *http.Request, rest s
 	case tail == "" && r.Method == "PATCH":
 		var req map[string]string
 		_ = json.NewDecoder(r.Body).Decode(&req)
+		if title, ok := req["title"]; ok {
+			target.Title = title
+			e := timelineEntry{Event: "renamed", Actor: &identity{testBot}, Created: utcNow()}
+			e.Rename.To = title
+			f.appendEvent(n, e)
+		}
 		if body, ok := req["body"]; ok {
 			target.Body = body
 			if n == 12 {
@@ -458,9 +464,10 @@ type fakeRunner struct {
 	reviewSummary  string
 	badOutput      bool
 	extraInput     int64
+	serveOverride  func(runRequest) result
 }
 
-const specOutput = `{"role":"architect-lead","summary":"Spec ready","spec_path":"specs/spec.md","spec_markdown":"Plan the change","acceptance_criteria":["Exercise the behavior"],"owner_questions":[],"sensitive":false,"sensitive_reasons":[]}`
+const specOutput = `{"role":"architect-lead","summary":"Spec ready","spec_path":"specs/spec.md","spec_markdown":"Plan the change","acceptance_criteria":["Exercise the behavior"],"owner_questions":[],"readiness":{"goal":"ok","criteria":"ok","verification":"ok","access_and_data":"ok","dependencies":"ok","risks":"ok","size":"ok","checked":["AGENTS.md"],"questions":[]},"sensitive":false,"sensitive_reasons":[]}`
 const engineerOutput = `{"role":"engineer","summary":"Implemented the change","tests_run":[{"command":"mise run verify","passed":true,"details":""}],"risks":[],"blocked":false,"blocked_reason":null}`
 
 func (f *fakeRunner) serve(w http.ResponseWriter, r *http.Request) {
@@ -485,7 +492,14 @@ func (f *fakeRunner) serve(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		f.req = append(f.req, req)
-		out := result{State: "succeeded", Model: "fixture", UsageKnown: true, Input: 300 + f.extraInput, Output: 50}
+		var out result
+		if f.serveOverride != nil {
+			out = f.serveOverride(req)
+			f.results[req.ID] = out
+			reply(w, 202, out)
+			return
+		}
+		out = result{State: "succeeded", Model: "fixture", UsageKnown: true, Input: 300 + f.extraInput, Output: 50}
 		switch req.Role {
 		case "lead":
 			out.Provider, out.Summary = "anthropic", specOutput

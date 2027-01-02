@@ -184,6 +184,9 @@ func TestCoordinatorWaitingForOwnerOnlyAcceptsSafeActions(t *testing.T) {
 	f.f.i.Body += specMarker + "## Specification\nDo the work.\n## Acceptance criteria\nPass the checks."
 	h := coordinatorTestHandler(t, f.s)
 	f.s.mu.Lock()
+	f.s.record(testRepo, 12).Readiness = &readinessState{
+		State: board.ReadinessReady, Digest: contentVersion(f.f.i), CheckedTitle: f.f.i.Title, CheckedBody: f.f.i.Body, UpdatedAt: utcNow(),
+	}
 	c, err := f.s.readCard(context.Background(), testRepo, 12)
 	if err != nil {
 		t.Fatal(err)

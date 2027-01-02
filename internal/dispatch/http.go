@@ -153,11 +153,20 @@ func (s *Service) Handler() http.Handler {
 	mux.HandleFunc("PUT /api/v1/items/{owner}/{repo}/{number}/division", s.putDivision)
 	mux.HandleFunc("PUT /api/v1/items/{owner}/{repo}/{number}/parts/{id}/agent", s.putPartAgent)
 	mux.HandleFunc("POST /api/v1/items", s.create)
+	mux.HandleFunc("PATCH /api/v1/items/{owner}/{repo}/{number}", s.editItem)
+	mux.HandleFunc("DELETE /api/v1/items/{owner}/{repo}/{number}", s.deleteItem)
 	mux.HandleFunc("POST /api/v1/items/{owner}/{repo}/{number}/move", s.move)
 	mux.HandleFunc("POST /api/v1/items/{owner}/{repo}/{number}/retry", s.retry)
 	mux.HandleFunc("POST /api/v1/items/{owner}/{repo}/{number}/answer", s.answer)
+	mux.HandleFunc("POST /api/v1/items/{owner}/{repo}/{number}/readiness/answers", s.postReadinessAnswers)
 	mux.HandleFunc("POST /api/v1/items/{owner}/{repo}/{number}/stop", s.stop)
+	mux.HandleFunc("POST /api/v1/items/{owner}/{repo}/{number}/return", s.returnItemHTTP)
+	mux.HandleFunc("POST /api/v1/items/{owner}/{repo}/{number}/refine", s.refineItemHTTP)
 	mux.HandleFunc("POST /api/v1/items/{owner}/{repo}/{number}/close", s.closeItem)
+	mux.HandleFunc("POST /api/v1/items/{owner}/{repo}/{number}/archive", s.archiveItem)
+	mux.HandleFunc("POST /api/v1/items/{owner}/{repo}/{number}/unarchive", s.unarchiveItem)
+	mux.HandleFunc("POST /api/v1/items/{owner}/{repo}/{number}/follow-up", s.followUpItem)
+	mux.HandleFunc("GET /api/v1/archive", s.listArchive)
 	mux.HandleFunc("GET /api/v1/agents", s.agents)
 	mux.HandleFunc("GET /api/v1/models", s.getModels)
 	mux.HandleFunc("POST /api/v1/models/refresh", s.refreshModelsCatalog)
@@ -460,6 +469,9 @@ func (s *Service) move(w http.ResponseWriter, r *http.Request) {
 
 func (s *Service) moveItemLocked(ctx context.Context, c card, rec *record, to string, approving bool) (board.Item, *itemActionError) {
 	if to == "ready" {
+		if !readinessPassed(c, rec) {
+			return board.Item{}, &itemActionError{409, reasonReadinessRequired}
+		}
 		digest, _, err := s.instructions(ctx, c)
 		if err != nil {
 			return board.Item{}, &itemActionError{409, "A autoria das instruções precisa ser confirmada."}
@@ -498,6 +510,11 @@ func (s *Service) moveItemLocked(ctx context.Context, c card, rec *record, to st
 		rec.RevisionRefunded, rec.ReplanNote = false, ""
 		if rec.BlockedReason == reasonPlanInvalid {
 			rec.ReplanNote = planInvalidNote
+		} else if rec.ReturnSummary != "" {
+			rec.ReplanNote = returnReplanNote
+		}
+		if !isLegacyExempt(rec) {
+			ensureReadiness(rec).AutoReady = true
 		}
 	}
 	if s.agentMode() {
@@ -583,7 +600,7 @@ func (s *Service) retryItem(w http.ResponseWriter, r *http.Request, acceptHistor
 					fail(w, 502, "Não foi possível verificar o PR no GitHub.")
 					return
 				}
-			} else if p, err := s.g.findPull(r.Context(), c.repo, branch(c.issue.Number), base, s.cfg.AppBot); err != nil {
+			} else if p, err := s.findPull(r.Context(), c.repo, branch(c.issue.Number), base, rec); err != nil {
 				if c.item.Stage == "staging" || c.item.Stage == "done" {
 					fail(w, 502, "Não foi possível verificar o PR no GitHub.")
 					return

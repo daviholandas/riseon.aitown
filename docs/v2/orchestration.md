@@ -13,6 +13,26 @@ How one Lead and any number of agents do a task ([ADR-0016](../en/adr/ADR-0016-a
 | Lead turn | A short run of the Lead that reads what happened and answers with actions |
 | Coordinator | The interactive Hermes that talks to the owner. It is the same role, by another door |
 
+## Readiness check before Pronto
+
+Every task passes the Lead's readiness check in Refinamento before it can enter Pronto, including bugs and small tasks (which keep `spec_path: null` and `spec_markdown: null`, with criteria only). This works identically with the agent runtime and in Hermes-only mode.
+
+- The Lead inspects the repository read-only and uses `github_read` first, records what it inspected in `readiness.checked`, and evaluates seven topics (`goal`, `criteria`, `verification`, `access_and_data`, `dependencies`, `risks`, `size`) as `ok`, `missing`, or `na`.
+- Missing items are stored as state in `record.Readiness` (`checking`, `questions`, or `ready`), never written as `## Questions for the owner` text in the specification. Each question has `id`, `topic`, `question`, and optional up to 4 `options`.
+- The card (`board.Item`) exposes `readiness` with only `state` and `open_questions`, and its `problem` says what is missing. `board.Detail` exposes the full `readiness` object.
+- Answering requires all questions of the current round together via `POST /api/v1/items/{owner}/{repo}/{number}/readiness/answers` with `{"content_version","answers":[{"id","answer"}]}`. `"Não se aplica"` is valid. Answers become owner instructions for the next Lead run and are included in the published specification (`## Owner decisions`). On Telegram, questions arrive in one message and are answered one by one with confirmation; sensitive tasks get a dashboard link only.
+- There is no bypass: `moves()`, Telegram, and `stage:ready` on GitHub all refuse Pronto until the check for the current text digest is `ready`. A `stage:ready` label set on GitHub moves the task back to Refinamento, records why, and runs the check.
+- A task that does not need approval moves to Pronto automatically after passing when the owner had moved it to Refinamento or Pronto.
+- At most two rounds of questions are allowed. On the third result, the Lead must write the specification (or criteria) listing anything still missing as risks, and the task waits for the owner's approval (including bugs and small tasks).
+- Editing the task text after a check (via the dashboard edit button or on GitHub) goes through the same single path (`invalidateReadinessIfChangedLocked`), invalidates the previous check, and passes a bounded diff summary to the next Lead run so it only asks about what changed. Editing while questions are open closes them and counts as the answer to that round; after the second round it sets `force_spec` so the task waits for owner approval. Trust rules (`instructions`, `authorizedReady`) are unchanged.
+- Sending a task back to Refinamento or Backlog creates a fresh `Readiness` state (`checking`, `rounds: 0`, no open questions, no `force_spec`, `notified_round: 0`), keeps former answers for the Lead, and sets `auto_ready: true`. Even an older task with a previous Engineer run and no `Readiness` must pass the check again. Returning to Em desenvolvimento keeps the approval and existing check while the text is unchanged.
+- `owner_turn` always holds the Lead in `leadShouldRun` before any other rule. Calling `POST .../refine` while readiness questions are open is refused with HTTP 409; `refine` only releases `owner_turn`.
+- `owner_action: "answer_readiness"` is only exposed while open questions exist on an unblocked task in Refinamento; answers are refused for archived, deleted, closing, closed, or returning tasks.
+- History records `readiness_questions`, `readiness_answered`, `readiness_ready`, and `readiness_invalidated` once each (surviving restarts).
+- If the Lead is unavailable, the task waits in Refinamento with the reason and is retried like any other run.
+- Legacy tasks from before this change with a recorded approval (`ReadyDigest`) or an Engineer run already started continue without re-running the check until returned to Refinamento or Backlog.
+- `board.TaskMetrics` counts `missing_info_stops` (Engineer runs stopped with `problem_type: "decision"` asked by the agent) and `readiness_rounds`.
+
 ## Plan
 
 The specification of the Lead may bring a plan. No plan, or a plan with one part, is today's flow.
@@ -98,7 +118,7 @@ If no Lead can work, the running parts finish and are saved, and deliveries wait
 | `adjust` | After the delivery, the item returns to the Engineer with the request, on the same branch and pull request |
 
 - Only the owner and the Lead write instructions. Text of a repository, a command or an agent never enters as one: agent text is shown to the owner and given to the Lead as data.
-- A message does not approve, skip a stage or raise a limit. With `changes_scope: true` the item goes back to refinement with the text, and needs a new approval by the usual rules.
+- A message does not approve, skip a stage or raise a limit. With `changes_scope: true` the item goes back to refinement with the text, and needs a new approval by the usual rules. Unlike an owner return to Refinement (`POST .../return`), a scope change by message does not set `owner_turn` and runs the Lead immediately; both use the same durable `ReturnIntent` mechanism.
 - Agents tell in their answer when an instruction does not fit the approved specification (`blocked`, with the reason). They do not widen the scope alone.
 - At most 4000 characters a message and 20 messages waiting for each item. The last 200 are kept.
 
@@ -131,4 +151,4 @@ A run reserves its `token_budget` (or `run_token_reserve`) until it ends. Each r
 
 ## Item page
 
-`GET /api/v1/items/...` gains `division` (`mode`, `agents`, `reason`, `editable`), `plan` (`contract`, `parts`, `warnings`, `lead_turns`) and `messages`. Each part has `id`, `title`, `state`, `depends_on`, `files`, `agent`, `wait_reason`, `returns`, `tokens`, `token_budget`, `runs`, `branch_url`, `decision` (last one of the Lead) and `updated_at`. The types are in `internal/board/orchestration.go`.
+`GET /api/v1/items/...` gains `division` (`mode`, `agents`, `reason`, `editable`), `plan` (`contract`, `parts`, `warnings`, `lead_turns`), `messages`, `allowed_returns`, `round` (when > 1), `owner_turn`, `returning`, and `rounds` (each round with `number`, `started_at`, `ended_at`, `origin`, `content_version`, `pr`, `pr_url`, `outcome`, `runs`, `tokens`, and `duration_hours`). Each part has `id`, `title`, `state`, `depends_on`, `files`, `agent`, `wait_reason`, `returns`, `tokens`, `token_budget`, `runs`, `branch_url`, `decision` (last one of the Lead) and `updated_at`. The types are in `internal/board/orchestration.go` and `internal/board/return.go`.
