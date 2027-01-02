@@ -20,11 +20,27 @@ The specification of the Lead may bring a plan. No plan, or a plan with one part
 - `contract`: the interfaces between the parts, in text. Every part receives it.
 - `parts`: `id` (`^[a-z][a-z0-9-]{0,23}$`, unique, not `engineer`, `lead` or `owner`), `title`, `task`, `files` (paths or globs the part may change), `acceptance`, `depends_on` (ids), `agent` (`cli`, `provider` and `model`, or null for the configured order) and `token_budget`.
 
-The dispatcher refuses a plan with a cycle, an unknown or repeated id, an agent that is not allowed for the Engineer, or budgets above what is left of the task. Two parts that can run together may not name the same file; globs that may overlap are a warning that the owner sees.
+The dispatcher refuses a plan with a cycle, an unknown or repeated id, an agent that is not allowed for the Engineer, budgets above what is left of the task, or authors that leave too few independent reviewers (1 for a common task, 2 for a sensitive task; a member with no `agent` counts as the first usable member of the engineering team order). Two parts that can run together may not name the same file; globs that may overlap are a warning that the owner sees.
 
 The plan is written in the specification in the issue, as a table and as a block of data. The digest the owner approves covers it, so an approval accepts the parts and their cost. A change inside the approved scope does not change the issue: it is in the history. A change of scope goes back to refinement and needs a new approval.
 
 There is no setting and no limit with a number of agents.
+
+### Division reason and owner choice
+
+With the agent runtime, the Lead always returns `division_reason` (Brazilian Portuguese, 1 to 400 characters) explaining why the task was divided or kept as a single agent. The factory writes it in the specification (`<!-- aitown:division --> ... <!-- /aitown:division -->`) so the approval digest covers it, and shows it on the item and in one line on Telegram. Older issues without it still load. Without the agent runtime, the Lead contract does not change.
+
+The owner may choose the division for a task until its first Engineer run starts:
+
+- `mode`: `lead` (default, Lead decides), `divide` (divide when possible; if not, leave `plan` null and explain why in `division_reason`), or `single` (a non-null `plan` is refused as a format problem).
+- `agents`: a list of members of the engineering team (empty means the whole team). It sets the allowed agents and their order for the single Engineer, every part, takeover after a failure, corrections after review, and the actions `assign`, `split`, and `add`. If all chosen agents fail or wait, the card says so and never uses an excluded agent. The Lead prompt lists only the allowed agents with what each one does best (`GoodAt`), plus the owner's choice rendered from fixed values (never free text).
+
+Dashboard API (same session, `Origin`/`Host`, and `Content-Type` protections as the other owner routes; no coordinator access):
+
+- `PUT /api/v1/items/{owner}/{repo}/{number}/division` with `{"mode","agents"}`, and optional `division` on `POST /api/v1/items`. Refused with HTTP 409 after the first Engineer run starts, and with HTTP 400 for an agent outside the engineering team. If the Lead already wrote a specification that contradicts the new choice (`single` with a plan, `divide` without a plan, or a part naming an agent outside the list), the item goes back to Refinement through the replan path and any approval is dropped; otherwise nothing is thrown away.
+- `PUT /api/v1/items/{owner}/{repo}/{number}/parts/{id}/agent` with `{"cli","provider","model"}` or `null` for the configured order. Allowed only while the plan waits for approval in Refinement. The factory rewrites the plan table and block, updates the digest so the owner approves the new version, and returns HTTP 409 if the issue changed concurrently.
+
+The choice and part-agent changes are recorded in the item history with the owner as author. Hermes has no route to change them.
 
 ## State of a part
 
@@ -115,4 +131,4 @@ A run reserves its `token_budget` (or `run_token_reserve`) until it ends. Each r
 
 ## Item page
 
-`GET /api/v1/items/...` gains `plan` (`contract`, `parts`, `warnings`, `lead_turns`) and `messages`. Each part has `id`, `title`, `state`, `depends_on`, `files`, `agent`, `wait_reason`, `returns`, `tokens`, `token_budget`, `runs`, `branch_url`, `decision` (last one of the Lead) and `updated_at`. The types are in `internal/board/orchestration.go`.
+`GET /api/v1/items/...` gains `division` (`mode`, `agents`, `reason`, `editable`), `plan` (`contract`, `parts`, `warnings`, `lead_turns`) and `messages`. Each part has `id`, `title`, `state`, `depends_on`, `files`, `agent`, `wait_reason`, `returns`, `tokens`, `token_budget`, `runs`, `branch_url`, `decision` (last one of the Lead) and `updated_at`. The types are in `internal/board/orchestration.go`.

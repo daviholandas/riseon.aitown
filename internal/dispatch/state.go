@@ -28,6 +28,7 @@ type record struct {
 	DraftUnsupported    bool `json:"DraftUnsupported,omitempty"`
 	ReviewedHead        string
 	Review              string
+	HeadReviews         []headReview `json:",omitempty"`
 	Revision            int
 	RevisionHead        string
 	RevisionRefunded    bool
@@ -64,17 +65,22 @@ type record struct {
 	SandboxMemoryMB     int          `json:",omitempty"` // raised after a sandbox of this task ran out of memory
 
 	// Agent runtime (agents_work.go).
-	AgentQueue   []agentWork             `json:",omitempty"`
-	AgentChains  map[string][]AgentEntry `json:",omitempty"` // by role: the configuration the item started with
-	AgentChanges map[string]int          `json:",omitempty"` // by stage
-	TokenBase    int64                   `json:",omitempty"`
-	Authors      []string                `json:",omitempty"` // companies behind the work saved on the branch
-	Replans      int                     `json:",omitempty"`
-	ReplanNote   string                  `json:",omitempty"` // set while the Lead has to plan again
+	AgentQueue   []agentWork                    `json:",omitempty"`
+	AgentChains  map[string][]AgentEntry        `json:",omitempty"` // by role: the configuration the item started with
+	AgentGoodAt  map[string]map[string][]string `json:",omitempty"` // by role and entryKey: pinned good_at labels
+	AgentChanges map[string]int                 `json:",omitempty"` // by stage
+	TokenBase    int64                          `json:",omitempty"`
+	Authors      []string                       `json:",omitempty"` // companies behind the work saved on the branch
+	Replans      int                            `json:",omitempty"`
+	ReplanNote   string                         `json:",omitempty"` // set while the Lead has to plan again
 
 	// The plan of the task (docs/v2/orchestration.md): PlanDigest names the block the factory wrote in the
-	// specification.
-	PlanDigest string `json:",omitempty"`
+	// specification. PendingPlanDigest is saved before putPartAgent patches GitHub so a restart accepts it.
+	PlanDigest        string `json:",omitempty"`
+	PendingPlanDigest string `json:",omitempty"`
+	// Division choice of the owner (issue #145).
+	Division       *board.DivisionChoice `json:",omitempty"`
+	DivisionEvents []board.Event         `json:",omitempty"`
 	// The parts of the task and the Lead turns (parts*.go, lead_turn*.go).
 	Plan    *taskPlan        `json:",omitempty"`
 	LeadRec *record          `json:",omitempty"` // the runs and counters of the Lead turns
@@ -136,8 +142,21 @@ func (r *record) acknowledge(keys []string) {
 	}
 }
 
+type headReview struct {
+	Head     string `json:"head"`
+	Kind     string `json:"kind"`
+	Decision string `json:"decision"`
+	RunID    string `json:"run_id,omitempty"`
+	CLI      string `json:"cli,omitempty"`
+	Provider string `json:"provider,omitempty"`
+	Model    string `json:"model,omitempty"`
+	Summary  string `json:"summary,omitempty"`
+	Findings string `json:"findings,omitempty"`
+}
+
 type formatCorrection struct {
 	Role       string
+	ReviewKind string `json:",omitempty"`
 	Base       string
 	Parent     string
 	Digest     string
@@ -149,6 +168,7 @@ type formatCorrection struct {
 type execution struct {
 	ID               string
 	Role             string
+	ReviewKind       string `json:",omitempty"`
 	Phase            string
 	Base             string
 	Parent           string
@@ -179,6 +199,8 @@ type execution struct {
 	Stopping bool `json:",omitempty"`
 	// News is how much of the news of the plan went into this Lead turn.
 	News int `json:",omitempty"`
+	// Division is the owner's division choice that this Lead run's prompt contained.
+	Division *board.DivisionChoice `json:",omitempty"`
 }
 
 type budget struct {

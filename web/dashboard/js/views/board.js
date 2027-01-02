@@ -173,7 +173,7 @@ export function renderBoardView(state, actions) {
   if (allItems.length === 0) {
     wrap.appendChild(
       emptyCard(
-        'Quadro vazio',
+        'Board vazio',
         'Nenhuma feature ou tarefa aberta no momento. Crie o primeiro item para iniciar o fluxo da Factory.',
         el(
           'button',
@@ -196,7 +196,7 @@ export function renderBoardView(state, actions) {
   const boardEl = el('div', {
     class: 'kanban-board',
     role: 'region',
-    'aria-label': 'Quadro Kanban com 8 colunas',
+    'aria-label': 'Board com 8 colunas',
   });
 
   // Mobile quick jump pills

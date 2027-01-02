@@ -124,7 +124,8 @@ func (s *Service) returnItem(ctx context.Context, c card, r *record, p *pull) er
 		// Work saved by the paused run is the head of the branch from now on.
 		if r.Head != "" && r.UnpublishedHead != "" && p != nil && p.Head.SHA == r.UnpublishedHead {
 			r.Head, r.UnpublishedHead = r.UnpublishedHead, ""
-			r.ReviewedHead, r.Review, r.PullChecks = "", "", "pending"
+			r.clearReviews()
+			r.PullChecks = "pending"
 		}
 		if err := s.save(); err != nil {
 			return err
@@ -148,7 +149,7 @@ func (s *Service) returnItem(ctx context.Context, c card, r *record, p *pull) er
 // planNote is why the Lead plans again, as its prompt says it.
 func (r *record) planNote() string {
 	switch {
-	case r.ReplanNote == "" || r.ReplanNote == scopeReplanNote:
+	case r.ReplanNote == "" || r.ReplanNote == scopeReplanNote || isDivisionReplan(r.ReplanNote):
 		return r.ReplanNote
 	}
 	return replanPrompt + r.ReplanNote

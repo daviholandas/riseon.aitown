@@ -1,4 +1,4 @@
-// Pure selection of the task opened by "Fábrica 2.5D".
+// Pure selection of the task opened by "Task".
 
 import { isRunActive } from '../format.js';
 

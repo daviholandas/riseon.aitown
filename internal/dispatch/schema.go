@@ -79,10 +79,11 @@ func getRoleSchema(role string) *roleSchema {
 	return loadedSchemas[role]
 }
 
-// withoutPlan is the contract without the plan of the parts, which only the prompt of the agent runtime offers.
+// withoutPlan is the contract without the division fields, which only the prompt of the agent runtime offers.
 func withoutPlan(s jsonSchema) jsonSchema {
 	s.Properties = maps.Clone(s.Properties)
 	delete(s.Properties, "plan")
+	delete(s.Properties, "division_reason")
 	return s
 }
 

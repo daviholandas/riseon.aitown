@@ -26,7 +26,7 @@ export function dockItems(): NavItem[] {
   return DOCK_IDS.map((id) => NAV_ITEMS.find((item) => item.id === id)!);
 }
 
-// Any task page marks "Fábrica 2.5D" active.
+// Any task page marks "Task" active.
 export function activeView(view: View): View {
   return view === 'detail' ? 'factory' : view;
 }

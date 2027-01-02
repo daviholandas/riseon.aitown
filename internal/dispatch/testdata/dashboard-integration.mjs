@@ -8,7 +8,7 @@ const browser = await launchBrowser();
 const detail = '#item/octo-org/example/12';
 try {
   await browser.send('Security.setIgnoreCertificateErrors', { ignore: true });
-  await browser.setViewport(1440, 900, false); // the header has "Novo item" on a desktop width
+  await browser.setViewport(1440, 900, false); // the header has "Nova task" on a desktop width
   await browser.goto(url + detail);
   await browser.waitFor(`document.querySelector('#login-password')`);
   assert.equal(await browser.evalJs(`fetch('/api/v1/board').then((r) => r.status)`), 401);

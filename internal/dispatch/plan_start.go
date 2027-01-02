@@ -15,6 +15,11 @@ func (s *Service) planFlow(ctx context.Context, c card, r *record, base string) 
 		}
 		return false, nil
 	}
+	if s.reconcilePendingPlanDigest(c.issue.Body, r) {
+		if err := s.save(); err != nil {
+			return false, err
+		}
+	}
 	plan, err := approvedPlan(c.issue.Body, r.PlanDigest)
 	if err != nil {
 		return false, err

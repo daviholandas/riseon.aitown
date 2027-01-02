@@ -45,7 +45,7 @@ func TestAgentNewPlanAsksTheOwner(t *testing.T) {
 	f := newAgentFixture(t)
 	f.f.checksFail = true
 	f.s.cfg.DailyRuns = 100
-	f.agents.script(cliHermes, step{summary: `{"role":"architect-lead","summary":"The checks need a service the project does not have","spec_path":null,"spec_markdown":null,"acceptance_criteria":["The checks pass without an external service"],"owner_questions":["May the acceptance criteria drop the external service?"],"sensitive":false,"sensitive_reasons":[]}`})
+	f.agents.script(cliHermes, step{summary: `{"role":"architect-lead","summary":"The checks need a service the project does not have","spec_path":null,"spec_markdown":null,"acceptance_criteria":["The checks pass without an external service"],"owner_questions":["May the acceptance criteria drop the external service?"],"sensitive":false,"sensitive_reasons":[],"division_reason":"A tarefa depende de decisão do dono antes de dividir."}`})
 	ready(f.fixture, "bug", testOwner)
 	f.until(t, f.blocked)
 	f.ticks(3)

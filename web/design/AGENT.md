@@ -7,10 +7,11 @@
 
 Every screen of the dashboard matches `web/design/acid-foundry-master-v2.html` exactly: layout, order, text, font, size, weight, case, color, gradient, glow, spacing, radius, chamfer, left rail, icon, and animation, at 390 px and on the desktop. This rule wins over `AGENT.md`, `DESIGN.md`, an issue, or an older contract when they differ from the prototype.
 
-Only three differences are accepted:
+Only these differences are accepted:
 1. The readable muted ink (`#7D8CAB` dark, `#566680` light; see `DESIGN.md`).
 2. New screens the prototype does not have (task division and agent teams), using the same components and look.
 3. The sidebar with a hamburger button (replaces the prototype top navigation items so more items and submenus fit later).
+4. The names in the menus: `Home` (prototype `Visão`), `Board` (`Quadro`) and `Task` (`Fábrica 2.5D`).
 
 What is not a difference: real data replaces sample data (nothing unknown is invented); the preview toolbar and rounded phone frame are not part of the product; light theme comes from `acid-foundry-brand-lab.html`; phone controls may use a larger invisible hit area.
 
@@ -85,9 +86,9 @@ All styling must consume semantic CSS custom properties (`--af-*`) so Dark Mode 
 
 ## 3. Screen-by-Screen Functional & Visual Specification
 
-The dashboard is **mobile-first** with a 58px top header (`hamburger`, `AI TOWN` brand, `AO VIVO` live pill) and a single sidebar (`Visão`, `Quadro`, `Fábrica 2.5D`, `Agentes`, `Projetos`, `Métricas`, `Saúde` on top; `Novo item`, `Alertas`, `Atualizar`, `Tema`, `Sair` at the bottom):
+The dashboard is **mobile-first** with a 58px top header (`hamburger`, `AI TOWN` brand, `AO VIVO` live pill) and a single sidebar (`Home`, `Board`, `Task`, `Agentes`, `Projetos`, `Métricas`, `Saúde` on top; `Nova task`, `Alertas`, `Atualizar`, `Tema`, `Sair` at the bottom):
 - **Desktop (`>= 1024px`)**: persistent left rail below the header (starts closed showing 24px icons with tooltips; opens to icon + label and shifts the page content; state remembered in the browser).
-- **Phone and tablet (`< 1024px`)**: the same sidebar opens as a drawer with backdrop and scroll lock, and the 70px bottom dock keeps `Visão`, `Quadro`, elevated molten `+` FAB, `Agentes` hexagon icon, and `Métricas` (no counters).
+- **Phone and tablet (`< 1024px`)**: the same sidebar opens as a drawer with backdrop and scroll lock, and the 70px bottom dock keeps `Home`, `Board`, elevated molten `+` FAB, `Agentes` hexagon icon, and `Métricas` (no counters).
 
 ### 3.1 Login (`#login` / unauthenticated state)
 Reference: `acid-foundry-master-v2.html` (`01 Login`)

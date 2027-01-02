@@ -19,9 +19,11 @@ const agentsFileName = "agents.json"
 
 type storedAgents struct {
 	// Entries is empty when the owner restored the default of the role.
-	Entries   []AgentEntry `json:"entries,omitempty"`
-	Version   int          `json:"version"`
-	ChangedAt *time.Time   `json:"changed_at,omitempty"`
+	Entries []AgentEntry `json:"entries,omitempty"`
+	// GoodAt stays beside AgentEntry so AgentEntry remains comparable. Keyed by entryKey.
+	GoodAt    map[string][]string `json:"good_at,omitempty"`
+	Version   int                 `json:"version"`
+	ChangedAt *time.Time          `json:"changed_at,omitempty"`
 }
 
 type agentsDisk struct {
@@ -61,7 +63,24 @@ func openAgentStore(dir string) *agentStore {
 			if err := ValidateAgentChain(role, entry.Entries); err != nil {
 				bad = append(bad, agentRoleLabel(role))
 				slog.Warn("dispatcher ignored invalid stored agent choice", "role", role, "reason", err.Error())
-				entry.Entries, entry.ChangedAt = nil, nil
+				entry.Entries, entry.GoodAt, entry.ChangedAt = nil, nil, nil
+			}
+		}
+		if len(entry.GoodAt) > 0 {
+			clean := map[string][]string{}
+			for k, labels := range entry.GoodAt {
+				if err := ValidateGoodAt(labels); err != nil {
+					slog.Warn("dispatcher ignored invalid stored good_at", "role", role, "entry", k, "reason", err.Error())
+					continue
+				}
+				if norm := normalizeGoodAt(labels); len(norm) > 0 {
+					clean[k] = norm
+				}
+			}
+			if len(clean) > 0 {
+				entry.GoodAt = clean
+			} else {
+				entry.GoodAt = nil
 			}
 		}
 		st.data.Roles[role] = entry
@@ -97,9 +116,26 @@ func migrateModels(role string, models []ModelEntry) []AgentEntry {
 
 type roleChoice struct {
 	Entries    []AgentEntry
+	GoodAt     map[string][]string
 	Customized bool
 	Version    int
 	ChangedAt  *time.Time
+}
+
+func cloneGoodAtMap(in map[string][]string) map[string][]string {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make(map[string][]string, len(in))
+	for k, v := range in {
+		if len(v) > 0 {
+			out[k] = slices.Clone(v)
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
 }
 
 func (st *agentStore) currentLocked(role string, legacy *modelStore) roleChoice {
@@ -107,7 +143,7 @@ func (st *agentStore) currentLocked(role string, legacy *modelStore) roleChoice 
 	out := roleChoice{Version: stored.Version, ChangedAt: stored.ChangedAt}
 	switch {
 	case ok && len(stored.Entries) > 0:
-		out.Entries, out.Customized = slices.Clone(stored.Entries), true
+		out.Entries, out.GoodAt, out.Customized = slices.Clone(stored.Entries), cloneGoodAtMap(stored.GoodAt), true
 	case ok:
 		out.Entries = slices.Clone(defaultAgentEntries[role])
 	default:
@@ -128,15 +164,40 @@ func (st *agentStore) current(role string, legacy *modelStore) roleChoice {
 
 // set replaces the choice of a role. No entries restores the default.
 func (st *agentStore) set(role string, entries []AgentEntry, expectedVersion int, legacy *modelStore) error {
+	return st.setMerged(role, entries, nil, expectedVersion, legacy)
+}
+
+// setMerged replaces the choice of a role. For each entry whose goodAtOverride slot is nil, the previously saved
+// good_at for that same entry is preserved atomically under the store lock. No entries restores the default.
+func (st *agentStore) setMerged(role string, entries []AgentEntry, goodAtOverrides []*[]string, expectedVersion int, legacy *modelStore) error {
 	st.mu.Lock()
 	defer st.mu.Unlock()
 	old := st.currentLocked(role, legacy)
 	if expectedVersion != old.Version {
 		return errVersionConflict
 	}
+	var goodAt map[string][]string
+	if len(entries) > 0 {
+		goodAt = map[string][]string{}
+		for i, e := range entries {
+			k := entryKey(e)
+			if i < len(goodAtOverrides) && goodAtOverrides[i] != nil {
+				if norm := normalizeGoodAt(*goodAtOverrides[i]); len(norm) > 0 {
+					goodAt[k] = norm
+				}
+				continue
+			}
+			if prev := old.GoodAt[k]; len(prev) > 0 {
+				goodAt[k] = slices.Clone(prev)
+			}
+		}
+		if len(goodAt) == 0 {
+			goodAt = nil
+		}
+	}
 	prev, had := st.data.Roles[role]
 	now := utcNow()
-	st.data.Roles[role] = storedAgents{Entries: slices.Clone(entries), Version: old.Version + 1, ChangedAt: &now}
+	st.data.Roles[role] = storedAgents{Entries: slices.Clone(entries), GoodAt: goodAt, Version: old.Version + 1, ChangedAt: &now}
 	if err := st.saveLocked(); err != nil {
 		if had {
 			st.data.Roles[role] = prev

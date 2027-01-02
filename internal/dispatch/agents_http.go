@@ -48,9 +48,10 @@ type cliView struct {
 
 type agentEntryView struct {
 	AgentEntry
-	Label    string `json:"label"`
-	Eligible bool   `json:"eligible"`
-	Reason   string `json:"reason,omitempty"`
+	Label    string   `json:"label"`
+	Eligible bool     `json:"eligible"`
+	Reason   string   `json:"reason,omitempty"`
+	GoodAt   []string `json:"good_at,omitempty"`
 	// Warning does not keep the choice out: the model was not tested, or its last test failed.
 	Warning string `json:"warning,omitempty"`
 }
@@ -62,18 +63,19 @@ type cliOption struct {
 }
 
 type roleAgentsView struct {
-	Role       string           `json:"role"`
-	Label      string           `json:"label"`
-	Version    int              `json:"version"`
-	Customized bool             `json:"customized"`
-	ChangedAt  *time.Time       `json:"changed_at"`
-	Entries    []agentEntryView `json:"entries"`
-	Default    []AgentEntry     `json:"default"`
-	Options    []cliOption      `json:"options"`
+	Role          string           `json:"role"`
+	Label         string           `json:"label"`
+	Version       int              `json:"version"`
+	Customized    bool             `json:"customized"`
+	ChangedAt     *time.Time       `json:"changed_at"`
+	Entries       []agentEntryView `json:"entries"`
+	Default       []AgentEntry     `json:"default"`
+	Options       []cliOption      `json:"options"`
+	ReviewWarning string           `json:"review_warning,omitempty"`
 }
 
-func (s *Service) entryViewLocked(e AgentEntry) agentEntryView {
-	view := agentEntryView{AgentEntry: e, Label: e.label(), Reason: s.unusableLocked(e)}
+func (s *Service) entryViewLocked(e AgentEntry, goodAt []string) agentEntryView {
+	view := agentEntryView{AgentEntry: e, Label: e.label(), Reason: s.unusableLocked(e), GoodAt: slices.Clone(goodAt)}
 	view.Eligible = view.Reason == ""
 	if status, found := s.cliState.status(e.CLI); found && isRuntimeCLI(e.CLI) {
 		switch check, tested := status.model(e.Model); {
@@ -119,12 +121,16 @@ func (s *Service) agentsPayload() map[string]any {
 		clis = append(clis, view)
 	}
 	roleViews := []roleAgentsView{}
+	reviewWarning := reviewWarningForTeams(s.teamFor(nil, "engineer"), s.teamFor(nil, "reviewer"))
 	for _, role := range agentRoles {
 		choice := s.choices.current(role, s.models)
 		view := roleAgentsView{Role: role, Label: agentRoleLabel(role), Version: choice.Version, Customized: choice.Customized,
 			ChangedAt: choice.ChangedAt, Default: slices.Clone(defaultAgentEntries[role]), Entries: []agentEntryView{}}
+		if role == "engineer" || role == "reviewer" {
+			view.ReviewWarning = reviewWarning
+		}
 		for _, e := range choice.Entries {
-			view.Entries = append(view.Entries, s.entryViewLocked(e))
+			view.Entries = append(view.Entries, s.entryViewLocked(e, choice.GoodAt[entryKey(e)]))
 		}
 		for _, cli := range append([]string{cliHermes}, runtimeCLIs...) {
 			if providers := allowedAgentProviders(role, cli); len(providers) > 0 {
@@ -166,23 +172,40 @@ func (s *Service) agentRole(w http.ResponseWriter, r *http.Request) (string, boo
 	return role, true
 }
 
+type roleEntryInput struct {
+	AgentEntry
+	GoodAt *[]string `json:"good_at"`
+}
+
 func (s *Service) putRoleAgents(w http.ResponseWriter, r *http.Request) {
 	role, ok := s.agentRole(w, r)
 	if !ok {
 		return
 	}
 	var req struct {
-		Entries []AgentEntry `json:"entries"`
-		Version *int         `json:"version"`
+		Entries []roleEntryInput `json:"entries"`
+		Version *int             `json:"version"`
 	}
 	if !readJSON(w, r, &req) {
 		return
 	}
-	if err := ValidateAgentChain(role, req.Entries); err != nil {
+	entries := make([]AgentEntry, len(req.Entries))
+	goodAt := make([]*[]string, len(req.Entries))
+	for i, item := range req.Entries {
+		entries[i] = item.AgentEntry
+		if item.GoodAt != nil {
+			if err := ValidateGoodAt(*item.GoodAt); err != nil {
+				fail(w, http.StatusBadRequest, err.Error())
+				return
+			}
+			goodAt[i] = item.GoodAt
+		}
+	}
+	if err := ValidateAgentChain(role, entries); err != nil {
 		fail(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	s.saveRoleAgents(w, role, req.Entries, req.Version)
+	s.saveRoleAgents(w, role, entries, goodAt, req.Version)
 }
 
 func (s *Service) deleteRoleAgents(w http.ResponseWriter, r *http.Request) {
@@ -196,15 +219,15 @@ func (s *Service) deleteRoleAgents(w http.ResponseWriter, r *http.Request) {
 	if !readJSON(w, r, &req) {
 		return
 	}
-	s.saveRoleAgents(w, role, nil, req.Version)
+	s.saveRoleAgents(w, role, nil, nil, req.Version)
 }
 
-func (s *Service) saveRoleAgents(w http.ResponseWriter, role string, entries []AgentEntry, version *int) {
+func (s *Service) saveRoleAgents(w http.ResponseWriter, role string, entries []AgentEntry, goodAt []*[]string, version *int) {
 	if version == nil {
 		fail(w, http.StatusBadRequest, "Informe a versão atual da configuração para salvar.")
 		return
 	}
-	switch err := s.choices.set(role, entries, *version, s.models); {
+	switch err := s.choices.setMerged(role, entries, goodAt, *version, s.models); {
 	case errors.Is(err, errVersionConflict):
 		fail(w, http.StatusConflict, "Os agentes deste papel foram alterados em outra aba ou sessão. Atualize a tela antes de salvar.")
 	case err != nil:

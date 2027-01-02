@@ -86,8 +86,8 @@
 
 ### Persistent Chrome (Official Sidebar + Prototype Header & Dock)
 - **Top Telemetry Header (`58px`)**: Hamburger button at the left of the official **CYBER SKYLINE** 3-spire emblem + `AI TOWN` wordmark, and live SSE status pill (`AO VIVO` with pulsing dot) at the right.
-- **Sidebar (`#sidebar-nav`)**: Top group (`Visão`, `Quadro`, `Fábrica 2.5D`, `Agentes`, `Projetos`, `Métricas`, `Saúde`) and bottom group (`Novo item`, `Alertas`, `Atualizar`, `Tema`, `Sair`) with 24px line icons, hairline border, and plasma active outline/tint. On desktop (`>= 1024px`), it sits below the header as a narrow icon rail when closed (with hover and keyboard tooltips, remembered in the browser) and shifts page content when open. Below `1024px`, the same sidebar opens as a drawer over a dark backdrop with focus management and background scroll lock.
-- **Bottom Floating Command Dock (`70px`, safe-area aware, below `1024px`)**: Fixed obsidian glass dock with 4 primary routes (`Visão`, `Quadro`, `Agentes` hexagon icon, `Métricas`, no counters) and centered elevated molten forge orange (`#FF6B00`) `+` FAB.
+- **Sidebar (`#sidebar-nav`)**: Top group (`Home`, `Board`, `Task`, `Agentes`, `Projetos`, `Métricas`, `Saúde`) and bottom group (`Nova task`, `Alertas`, `Atualizar`, `Tema`, `Sair`) with 24px line icons, hairline border, and plasma active outline/tint. On desktop (`>= 1024px`), it sits below the header as a narrow icon rail when closed (with hover and keyboard tooltips, remembered in the browser) and shifts page content when open. Below `1024px`, the same sidebar opens as a drawer over a dark backdrop with focus management and background scroll lock.
+- **Bottom Floating Command Dock (`70px`, safe-area aware, below `1024px`)**: Fixed obsidian glass dock with 4 primary routes (`Home`, `Board`, `Agentes` hexagon icon, `Métricas`, no counters) and centered elevated molten forge orange (`#FF6B00`) `+` FAB.
 
 ### Core Screens (Unified v2 Specification)
 1. **Visão Geral ("Sua vez")**:

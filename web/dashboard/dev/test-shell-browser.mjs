@@ -8,7 +8,7 @@ import { createMockServer, CSP, DEV_PASSWORD } from './server.mjs';
 import { launchBrowser } from './cdp.mjs';
 
 const ROUTES = ['overview', 'board', 'agents', 'projects', 'metrics', 'health', 'item/octo-org/example/102', 'factory'];
-const TOP_ITEMS = ['Visão', 'Quadro', 'Fábrica 2.5D', 'Agentes', 'Projetos', 'Métricas', 'Saúde'];
+const TOP_ITEMS = ['Home', 'Board', 'Task', 'Agentes', 'Projetos', 'Métricas', 'Saúde'];
 
 let mock;
 let browser;
@@ -124,7 +124,33 @@ test('login: locked, no theme button, wrong password, rate limit, and granted on
   assert.deepEqual(await violations(), []);
 });
 
-test('desktop shell: header, sidebar rail, persistence, tooltips, Fábrica 2.5D and moved actions', async () => {
+// Distance in px from the center of each icon to the center of its button.
+const offCenter = (selector) =>
+  browser.evalJs(`Array.from(document.querySelectorAll(${JSON.stringify(selector)})).flatMap((button) => {
+    const b = button.getBoundingClientRect();
+    const i = button.querySelector('svg').getBoundingClientRect();
+    const x = i.x + i.width / 2 - (b.x + b.width / 2);
+    const y = i.y + i.height / 2 - (b.y + b.height / 2);
+    return Math.abs(x) > 0.5 || Math.abs(y) > 0.5 ? [[button.dataset.focusKey, x, y]] : [];
+  })`);
+
+test('the icons of the hamburger, of the close button and of the closed menu are centered', async () => {
+  await browser.setViewport(1440, 900, false);
+  await signIn('#overview');
+  await browser.evalJs(`localStorage.removeItem('factory_dashboard_sidebar_open')`);
+  await browser.waitFor(`document.querySelector('.menu-toggle')`);
+  for (const width of [1440, 390]) {
+    await browser.setViewport(width, 844, width === 390);
+    await browser.waitFor(`document.querySelector('.menu-toggle').getAttribute('aria-expanded') === 'false'`);
+    assert.deepEqual(await offCenter('.menu-toggle, .sidebar.is-rail button'), [], `closed at ${width}`);
+    await browser.evalJs(`document.querySelector('.menu-toggle').click()`);
+    await browser.waitFor(`document.querySelector('.menu-toggle').getAttribute('aria-expanded') === 'true'`);
+    assert.deepEqual(await offCenter('.menu-toggle'), [], `open at ${width}`);
+    await browser.evalJs(`document.querySelector('.menu-toggle').click()`);
+  }
+});
+
+test('desktop shell: header, sidebar rail, persistence, tooltips, Task and moved actions', async () => {
   await browser.setViewport(1440, 900, false);
   await signIn('#board');
 
@@ -151,7 +177,7 @@ test('desktop shell: header, sidebar rail, persistence, tooltips, Fábrica 2.5D 
   const mainLeftClosed = await browser.evalJs(`document.querySelector('main').getBoundingClientRect().left`);
   assert.ok(mainLeftClosed >= closedW, `content (${mainLeftClosed}) must not be covered by rail (${closedW})`);
   const tooltip = await browser.evalJs(`getComputedStyle(document.querySelector('[data-focus-key="sidebar-board"]'), '::after').content`);
-  assert.equal(tooltip, '"Quadro"');
+  assert.equal(tooltip, '"Board"');
   assert.equal(await browser.evalJs(`document.querySelectorAll('#sidebar-nav button[title]').length`), 0, 'one tooltip, not two');
 
   // Open sidebar: content shifts right, never covered, and state persists across reload.
@@ -170,11 +196,11 @@ test('desktop shell: header, sidebar rail, persistence, tooltips, Fábrica 2.5D 
   await browser.evalJs(`document.querySelector('.menu-toggle').click()`);
   await browser.waitFor(`document.querySelector('#sidebar-nav').classList.contains('is-closed')`);
 
-  // Fábrica 2.5D opens a task page and marks it active.
+  // Task opens a task page and marks it active.
   await browser.evalJs(`document.querySelector('[data-focus-key="sidebar-factory"]').click()`);
   await browser.waitFor(`location.hash.startsWith('#item/') && document.querySelector('[data-focus-key="sidebar-factory"]')?.getAttribute('aria-current') === 'page'`);
 
-  // Empty scenario: Fábrica 2.5D shows empty state.
+  // Empty scenario: Task shows empty state.
   await post('/__dev/scenario', { scenario: 'empty' });
   await signIn('#overview');
   await browser.evalJs(`document.querySelector('[data-focus-key="sidebar-factory"]').click()`);
@@ -204,7 +230,7 @@ test('phone and tablet: dock, drawer focus, Escape, backdrop tap, scroll lock an
   await browser.waitFor(`document.querySelector('.dock')`);
   assert.deepEqual(
     await browser.evalJs(`Array.from(document.querySelectorAll('.dock button')).map((b) => b.getAttribute('aria-label') || b.querySelector('span').textContent)`),
-    ['Visão', 'Quadro', 'Novo item', 'Agentes', 'Métricas'],
+    ['Home', 'Board', 'Nova task', 'Agentes', 'Métricas'],
   );
   assert.equal(await browser.evalJs(`Boolean(document.querySelector('.nav-count'))`), false);
   assert.equal(await browser.evalJs(`document.querySelector('#sidebar-nav').hidden`), true);
