@@ -1,6 +1,7 @@
 import { actions, formatInt, NO_DATA, sanitizeSingleLine, state } from '../../js/app/shell.js';
 import { t } from '../i18n';
 import { CliGrid } from './CliGrid';
+import { Chip } from '../ui/parts';
 import { TeamCard } from './TeamCard';
 
 export function Agents() {
@@ -63,6 +64,18 @@ export function Agents() {
         {loading ? <p role="status">{t('agents.loading')}</p> : (
           <>
             {runtime && <CliGrid clis={clis?.clis} />}
+            {!runtime && Boolean(models?.catalog?.providers?.length) && (
+              <details className="af-card agents-catalog">
+                <summary>{t('agents.catalogTitle')}</summary>
+                <div className="agents-tags">
+                  {models?.catalog?.providers?.map(provider => (
+                    <Chip key={provider.provider} tone={provider.ok ? 'acid' : 'crit'}>
+                      {sanitizeSingleLine(provider.label)} · {provider.ok ? formatInt(provider.models?.length) : t('agents.unavailable')}
+                    </Chip>
+                  ))}
+                </div>
+              </details>
+            )}
             <section className="agents-teams" aria-labelledby="agents-fallback-heading">
               <div className="af-row">
                 <h2 id="agents-fallback-heading" className="agents-label af-mono">{t('agents.fallback')}</h2>

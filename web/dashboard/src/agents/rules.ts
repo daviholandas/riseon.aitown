@@ -11,7 +11,6 @@ function t(key: keyof typeof agents, values: Record<string, string> = {}): strin
   return agents[key].replace(/\{(\w+)\}/g, (match, name: string) => values[name] ?? match);
 }
 const MODEL_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,95}$/;
-const RANK_LABELS = ['Principal', 'Reserva 1', 'Reserva 2', 'Reserva 3'];
 
 export function providerDisplayName(provider: string | null | undefined): string {
   return provider ? PROVIDER_LABELS[provider] || String(provider) : NO_DATA;
@@ -19,7 +18,9 @@ export function providerDisplayName(provider: string | null | undefined): string
 export function providerName(provider: string | null | undefined): string {
   return providerDisplayName(provider);
 }
-export function rankLabel(index: number): string { return RANK_LABELS[index] || `Reserva ${index}`; }
+export function rankLabel(index: number): string {
+  return index ? t('agents.rankReserve', { number: String(index) }) : t('agents.rankFirst');
+}
 export function entryKey(entry: { cli?: string; provider: string; model: string }): string {
   return `${entry.cli ? `${entry.cli}\0` : ''}${entry.provider}\0${entry.model.trim()}`;
 }

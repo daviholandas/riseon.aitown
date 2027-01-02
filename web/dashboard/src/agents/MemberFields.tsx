@@ -11,7 +11,7 @@ export function MemberFields({ source, member, index, draft }: {
   return (
     <div className="agents-member-details">
       <div className="agents-member-fields">
-        <label>
+        {source.runtime && <label>
           <span>{t('agents.cli')}</span>
           <select id={`${id}-cli`} data-focus-key={`${id}-cli`} className="af-select" value={member.cli}
             disabled={draft.current.busy} onChange={event => {
@@ -22,7 +22,7 @@ export function MemberFields({ source, member, index, draft }: {
             }}>
             {source.options.map(option => <option key={option.cli} value={option.cli}>{sanitizeSingleLine(option.label)}</option>)}
           </select>
-        </label>
+        </label>}
         <label>
           <span>{t('agents.provider')}</span>
           <select id={`${id}-provider`} data-focus-key={`${id}-provider`} className="af-select" value={member.provider}
@@ -39,14 +39,14 @@ export function MemberFields({ source, member, index, draft }: {
             {(source.suggestions[member.provider] || []).map(model => <option key={model} value={sanitizeSingleLine(model)} />)}
           </datalist>
         </label>
-        <label className="agents-specialties">
+        {source.runtime && <label className="agents-specialties">
           <span>{t('agents.specialties')}</span>
           <input id={`${id}-good-at`} data-focus-key={`${id}-good-at`} className="af-input" value={member.goodAtText || ''}
             disabled={draft.current.busy} onChange={event => { member.goodAtText = event.target.value; draft.update(); }} />
-        </label>
+        </label>}
       </div>
       <div className="agents-member-actions">
-        <button type="button" className="af-btn af-btn-xs" disabled={draft.current.busy}
+        <button type="button" className="af-btn af-btn-xs" disabled={draft.current.busy || source.slotBusy}
           data-focus-key={`agent-test-${source.id}-${index}`} onClick={() => {
             const entries = draft.check(draftPayload([member]));
             if (entries) void draft.testMembers(entries);

@@ -75,5 +75,12 @@ export const agents = {
   'agents.validation.labelsLength': 'Cada especialidade deve ter entre 1 e 24 caracteres.',
   'agents.validation.labelsChars': 'Use apenas letras, números, espaço e hífen nas especialidades.',
   'agents.validation.labelsDuplicate': 'Não repita a mesma especialidade no mesmo agente.',
+  'agents.rankFirst': 'Principal',
+  'agents.rankReserve': 'Reserva {number}',
+  'agents.slotBusy': 'Há uma execução ocupando a vaga. Aguarde terminar para testar os modelos.',
+  'agents.catalogTitle': 'Catálogo de provedores',
+  'agents.customized': 'Personalizado',
+  'agents.default': 'Padrão',
+  'agents.activeRun': 'A execução em andamento mantém os modelos com que começou; as alterações valem na próxima execução.',
   'agents.catalogWarning': 'Catálogo: {message}',
 } as const;

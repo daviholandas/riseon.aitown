@@ -5,12 +5,15 @@ import { addMember, cleanEntry, draftChanged, draftError, draftPayload, entryKey
 
 export interface TeamSource {
   id: string;
+  runtime: boolean;
   name: string;
   version: number;
   entries: RoleEntryView[];
   options: CliOption[];
   customized: boolean;
   suggestions: Record<string, string[]>;
+  slotBusy?: boolean;
+  validate?(entries: RoleEntry[]): string;
   test(entry: RoleEntry): Promise<AgentTestResult>;
   save(entries: RoleEntry[], version: number): Promise<{ entries: RoleEntryView[]; version: number } | undefined>;
   reset(version: number): Promise<{ entries: RoleEntryView[]; version: number } | undefined>;
@@ -44,13 +47,14 @@ export function useTeamDraft(source: TeamSource) {
   const [, redraw] = useReducer(value => value + 1, 0);
   const [confirm, setConfirm] = useState<'save' | 'reset' | null>(null);
   const [unproven, setUnproven] = useState<RoleEntry[]>([]);
-  let draft = drafts.get(source.id);
+  const draftKey = `${source.runtime ? 'runtime' : 'models'}:${source.id}`;
+  let draft = drafts.get(draftKey);
   const focused = typeof document !== 'undefined'
     && document.activeElement?.closest('[data-editor-role]')?.getAttribute('data-editor-role') === source.id;
   if (!draft || (!draft.busy && !draft.openMembers.size && !focused
     && !draftChanged(draft.entries, draft.original) && source.version > draft.version)) {
     draft = createDraft(source);
-    drafts.set(source.id, draft);
+    drafts.set(draftKey, draft);
   }
   const current = draft;
   const changed = draftChanged(current.entries, current.original);
@@ -63,7 +67,7 @@ export function useTeamDraft(source: TeamSource) {
     update();
   };
   const check = (entries = draftPayload(current.entries)): RoleEntry[] | null => {
-    current.error = draftError(entries) || goodAtError(entries);
+    current.error = source.validate ? source.validate(entries) : draftError(entries) || goodAtError(entries);
     if (current.error) { redraw(); return null; }
     return entries;
   };
@@ -97,8 +101,8 @@ export function useTeamDraft(source: TeamSource) {
     redraw();
     try {
       const saved = kind === 'save' ? await source.save(entries!, current.version) : await source.reset(current.version);
-      if (saved) drafts.set(source.id, createDraft({ ...source, ...saved }));
-      else drafts.delete(source.id);
+      if (saved) drafts.set(draftKey, createDraft({ ...source, ...saved }));
+      else drafts.delete(draftKey);
     } catch (error) {
       if (handleAuthError(error)) return;
       current.error = error instanceof Error ? error.message : t('agents.writeError');
@@ -123,8 +127,10 @@ export function useTeamDraft(source: TeamSource) {
   };
   const add = () => {
     const option = source.options[0];
+    const id = ++nextId;
+    current.openMembers.add(id);
     current.entries = addMember(current.entries, {
-      id: ++nextId, cli: option?.cli || '', provider: option?.providers[0] || '', model: '',
+      id, cli: option?.cli || '', provider: option?.providers[0] || '', model: '',
     });
     update();
   };
@@ -133,7 +139,7 @@ export function useTeamDraft(source: TeamSource) {
     current.entries = removeMember(current.entries, index);
     update();
   };
-  const discard = () => { drafts.delete(source.id); redraw(); };
+  const discard = () => { drafts.delete(draftKey); redraw(); };
   return { current, changed, confirm, setConfirm, unproven, redraw, update, move, check, testMembers, write, requestSave, add, remove, discard };
 }
 export type TeamDraft = ReturnType<typeof useTeamDraft>;

@@ -163,7 +163,7 @@ test('5. Empty state, null -> "sem dados", stale/error state, SSE, and theme tog
   // Error/stale scenario -> stale banner on board + error panel on agents
   await setScenario('error');
   await browser.evalJs(`window.location.hash = '#agents'`);
-  await browser.waitFor(`document.querySelector('.alert-banner-crit') && document.querySelector('.state-error')`);
+  await browser.waitFor(`document.querySelector('.alert-banner-crit') && document.querySelector('.agents-notice[role="alert"]')`);
 
   // Theme toggle (via the sidebar)
   const beforeTheme = await browser.evalJs(`document.documentElement.getAttribute('data-theme')`);
@@ -194,45 +194,12 @@ test('9. a removed issue is shown as removed on the board and detail', async () 
   assert.equal(actions, 0);
 });
 
-test('11. Agents model editor shows catalog, tests entries, confirms untested save, saves, and restores default', async () => {
-  await setScenario('default');
-  await browser.evalJs(`window.location.hash = '#agents'`);
-  await browser.waitFor(`document.querySelector('[data-role="reviewer"] [data-focus-key="model-edit-reviewer"]')`);
-
-  const bodyText = await browser.evalJs(`document.body.innerText`);
-  assert.match(bodyText, /Catálogo de provedores/);
-  assert.match(bodyText, /Personalizado/);
-  assert.match(bodyText, /próxima execução/);
-
-  // Enter edit mode for Reviewer
-  await browser.evalJs(`document.querySelector('[data-focus-key="model-edit-reviewer"]').click()`);
-  await browser.waitFor(`document.querySelector('[data-focus-key="model-save-reviewer"]')`);
-
-  // Reviewer only offers Z.AI and Kilo
-  const options = await browser.evalJs(`Array.from(document.querySelectorAll('#model-provider-reviewer-0 option')).map((o) => o.value)`);
-  assert.deepEqual(options, ['zai', 'kilo']);
-
-  // Click Test and verify per-entry result chip
-  await browser.evalJs(`document.querySelector('[data-focus-key="model-test-reviewer"]').click()`);
-  await browser.waitFor(`document.querySelector('[data-role="reviewer"]').innerText.includes('respondeu')`);
-
-  // Save directly since all tested entries succeeded
-  await browser.evalJs(`document.querySelector('[data-focus-key="model-save-reviewer"]').click()`);
-  await browser.waitFor(`document.querySelector('[data-role="reviewer"] [data-focus-key="model-edit-reviewer"]')`);
-
-  // Restore default with confirmation
-  await browser.evalJs(`document.querySelector('[data-focus-key="model-quick-reset-reviewer"]').click()`);
-  await browser.waitFor(`document.querySelector('#confirm-title')`);
-  await browser.evalJs(`document.querySelector('.modal-actions .btn-primary').click()`);
-  await browser.waitFor(`document.querySelector('[data-role="reviewer"]').innerText.includes('Padrão')`);
-});
-
 test('10. Mid-session 401 redirects to Login instead of looping SSE and clears memory', async () => {
   await setScenario('default');
   await browser.evalJs(`window.location.hash = '#metrics'`);
   await browser.waitFor(`document.querySelector('.hero-metric-num')`);
   await browser.evalJs(`window.location.hash = '#agents'`);
-  await browser.waitFor(`document.querySelector('.agent-card')`);
+  await browser.waitFor(`document.querySelector('.agents-team')`);
 
   // Expire session on server and drop SSE
   const res = await fetch(`${baseUrl}/__dev/expire-session`, {

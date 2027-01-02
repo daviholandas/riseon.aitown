@@ -1803,6 +1803,7 @@ function buildRuntimeScenario() {
       }),
       cli('pi', 'pi', { renew_note: 'O pi não tem login.' }),
       cli('agy', 'agy', { check_ok: false, eligible: false, reason: 'A verificação desta versão falhou.', check_error: 'sem resposta' }),
+      cli('hermes', 'Hermes', { version: undefined, checked_at: undefined, max_runs: 0, renew_note: 'Os logins do Hermes são renovados no servidor.' }),
     ],
     roles: [
       role('engineer', 'Engineer', [
@@ -1811,6 +1812,10 @@ function buildRuntimeScenario() {
         entry('pi', 'zai', 'zai/glm-5.4', { warning: 'Este modelo ainda não foi testado nesta versão.' }),
       ]),
       role('reviewer', 'Reviewer', [entry('pi', 'zai', 'zai/glm-5.4'), entry('codex', 'openai', 'gpt-6.2-sol')]),
+      role('lead', 'Lead', [entry('hermes', 'zai', 'glm-5.4'), entry('hermes', 'minimax', 'MiniMax-M4')], {
+        options: [{ cli: 'hermes', label: 'Hermes', providers: ['zai', 'minimax', 'openai-codex'] }, ...options],
+      }),
+      role('housekeeper', 'Housekeeper', [entry('pi', 'zai', 'zai/glm-5.4'), entry('codex', 'openai', 'gpt-6.2-sol')]),
     ],
   };
 

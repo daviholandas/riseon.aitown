@@ -63,11 +63,11 @@ export function MemberRow({ source, draft, member, index, drag, setDrag }: {
             setDrag(null);
           }}
           onPointerCancel={() => { pointer.current = null; setDrag(null); }}>⋮⋮</button>
-        <CliLogo cli={member.cli} />
+        {source.runtime && <CliLogo cli={member.cli} />}
         <div className="agents-entry-content">
           <div className="agents-rank af-mono">{index + 1}. {rankLabel(index)}</div>
           <div className="agents-entry-name">
-            {sanitizeSingleLine(optionFor(source, member.cli)?.label || member.cli)} ·{' '}
+            {sanitizeSingleLine(source.runtime ? optionFor(source, member.cli)?.label || member.cli : providerName(member.provider))} ·{' '}
             <span className="af-mono">{sanitizeSingleLine(member.model || t('agents.modelDefault'))}</span>
           </div>
           <div className="agents-entry-provider af-mono">{sanitizeSingleLine(providerName(member.provider))}</div>

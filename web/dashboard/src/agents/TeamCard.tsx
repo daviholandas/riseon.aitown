@@ -5,14 +5,14 @@ import {
   NO_DATA,
   sanitizeSingleLine,
   type AgentActivity,
-  type ModelRole,
   type RoleAgentsView,
 } from '../../js/app/shell.js';
 import { t, type MessageKey } from '../i18n';
 import { Chip } from '../ui/parts';
 import { TeamActivity } from './TeamActivity';
-import { TeamMember } from './TeamMember';
 import { TeamEditor } from './TeamEditor';
+import { validateDraftChain } from './rules';
+import type { ModelEntry, ModelRole, RoleEntryView } from '../../js/app/shell.js';
 
 const ROLE_NAMES: Record<string, MessageKey> = {
   engineer: 'agents.engineer',
@@ -31,7 +31,6 @@ export function TeamCard({ roleId, runtimeRole, modelRole, activity, runtime }: 
   const working = activity.filter(agent => agent.state === 'running');
   const agentState = working.length ? 'running' : activity.some(agent => agent.state === 'unavailable')
     ? 'unavailable' : activity.length ? activity[0].state : '';
-  const entries = runtime ? runtimeRole?.entries : modelRole?.current;
   const name = ROLE_NAMES[roleId] ? t(ROLE_NAMES[roleId]) : sanitizeSingleLine(runtimeRole?.label || modelRole?.label || roleId);
   return (
     <article className={`af-card ${roleId === 'engineer' ? 'af-rail-plasma' : 'af-rail-acid'} agents-team`} data-role={roleId}>
@@ -50,6 +49,7 @@ export function TeamCard({ roleId, runtimeRole, modelRole, activity, runtime }: 
       {runtime && runtimeRole ? (
         <TeamEditor source={{
           id: roleId,
+          runtime: true,
           name,
           version: runtimeRole.version,
           entries: runtimeRole.entries,
@@ -68,19 +68,48 @@ export function TeamCard({ roleId, runtimeRole, modelRole, activity, runtime }: 
             return actions.roleAgents(roleId)?.version;
           },
         }} />
-      ) : entries?.length ? (
-        <ol className="agents-chain">
-          {entries.map((entry, index) => (
-            <TeamMember
-              key={`${runtime ? runtimeRole?.entries[index]?.cli || '' : ''}-${entry.provider}-${entry.model}-${index}`}
-              entry={entry}
-              runtimeEntry={runtime ? runtimeRole?.entries[index] : undefined}
-              runtimeRole={runtimeRole}
-              index={index}
-            />
-          ))}
-        </ol>
+      ) : !runtime && modelRole ? (
+        <>
+          <Chip>{t(modelRole.customized ? 'agents.customized' : 'agents.default')}</Chip>
+          {modelRole.active_run && <p className="agents-warning af-mono">{t('agents.activeRun')}</p>}
+          <TeamEditor source={{
+            id: roleId,
+            runtime: false,
+            name,
+            version: modelRole.version,
+            entries: modelEntries(modelRole.current),
+            options: [{ cli: '', label: '', providers: modelRole.allowed_providers }],
+            customized: modelRole.customized,
+            slotBusy: state.models.data?.slot_busy,
+            suggestions: Object.fromEntries((state.models.data?.catalog?.providers || []).map(provider =>
+              [provider.provider, provider.models.map(model => model.id)])),
+            validate: entries => validateDraftChain(modelRole, entries, state.models.data?.kilo_allowed_owners),
+            test: async entry => {
+              const report = await actions.testRoleModels(roleId, [{ provider: entry.provider, model: entry.model }]);
+              return report.results?.[0] || { status: 'unavailable' };
+            },
+            save: async (entries, version) => modelSnapshot(
+              (await actions.saveRoleModels(roleId, entries.map(({ provider, model }) => ({ provider, model })), version))
+                .roles?.find(role => role.role === roleId),
+            ),
+            reset: async version => modelSnapshot((await actions.resetRoleModels(roleId, version))
+              .roles?.find(role => role.role === roleId)),
+            reload: async () => {
+              await actions.loadModels(true);
+              if (state.models.error) throw new Error(state.models.error);
+              return state.models.data?.roles?.find(role => role.role === roleId)?.version;
+            },
+          }} />
+        </>
       ) : <p className="agents-empty af-mono">{NO_DATA}</p>}
     </article>
   );
+}
+
+function modelEntries(entries: ModelEntry[]): RoleEntryView[] {
+  return entries.map(entry => ({ ...entry, cli: '', label: '', eligible: true }));
+}
+
+function modelSnapshot(role: ModelRole | undefined) {
+  return role ? { version: role.version, entries: modelEntries(role.current) } : undefined;
 }

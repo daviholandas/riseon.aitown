@@ -18,12 +18,13 @@ export function TeamEditor({ source }: { source: TeamSource }) {
           <MemberRow key={member.id} source={source} draft={draft} member={member} index={index} drag={drag} setDrag={setDrag} />
         ))}
       </ol>
+      {source.slotBusy && <p className="agents-warning" role="status">{t('agents.slotBusy')}</p>}
       {draft.current.error && <p className="agents-warning" role="alert">{sanitizeSingleLine(draft.current.error)}</p>}
       <div className="agents-editor-actions">
         <button type="button" className="af-btn af-btn-xs" data-focus-key={`agent-add-${source.id}`}
           disabled={draft.current.busy || draft.current.entries.length >= 4} onClick={draft.add}>{t('agents.add')}</button>
         <button type="button" className="af-btn af-btn-forge af-btn-xs agents-test-chain"
-          data-focus-key={`agent-chain-${source.id}`} disabled={draft.current.busy}
+          data-focus-key={`agent-chain-${source.id}`} disabled={draft.current.busy || source.slotBusy}
           onClick={() => { const entries = draft.check(); if (entries) void draft.testMembers(entries); }}>
           {t(draft.current.busy ? 'agents.testing' : 'agents.testChain')}
         </button>
