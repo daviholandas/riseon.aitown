@@ -10,9 +10,53 @@
     "https_proxy": "http://agent-agy-egress:3128",
     "NO_PROXY": "localhost,127.0.0.1",
     "no_proxy": "localhost,127.0.0.1",
-    "DO_NOT_TRACK": "1"
+    "DO_NOT_TRACK": "1",
+    "AGY_CLI_DISABLE_AUTO_UPDATE": "1"
   },
-  "login": ["/usr/local/bin/agy", "login", "--status"],
-  "version": ["/usr/local/bin/agy", "--version"],
-  "max_processes": 64
+  "login": [
+    "/usr/local/bin/agy",
+    "login",
+    "--status"
+  ],
+  "version": [
+    "/usr/local/bin/agy",
+    "--version"
+  ],
+  "max_processes": 64,
+  "reset": [
+    "/home/agent/.gemini/config",
+    "/home/agent/.gemini/GEMINI.md",
+    "/home/agent/.agents",
+    "/home/agent/.cache",
+    "/home/agent/.gemini/antigravity-cli/agents",
+    "/home/agent/.gemini/antigravity-cli/annotations",
+    "/home/agent/.gemini/antigravity-cli/brain",
+    "/home/agent/.gemini/antigravity-cli/builtin",
+    "/home/agent/.gemini/antigravity-cli/cache",
+    "/home/agent/.gemini/antigravity-cli/cli.log",
+    "/home/agent/.gemini/antigravity-cli/conversations",
+    "/home/agent/.gemini/antigravity-cli/conversation_summaries.db*",
+    "/home/agent/.gemini/antigravity-cli/crashes",
+    "/home/agent/.gemini/antigravity-cli/daemon",
+    "/home/agent/.gemini/antigravity-cli/history.jsonl",
+    "/home/agent/.gemini/antigravity-cli/hooks.json",
+    "/home/agent/.gemini/antigravity-cli/implicit",
+    "/home/agent/.gemini/antigravity-cli/jetski_state.pbtxt",
+    "/home/agent/.gemini/antigravity-cli/knowledge",
+    "/home/agent/.gemini/antigravity-cli/log",
+    "/home/agent/.gemini/antigravity-cli/mcp",
+    "/home/agent/.gemini/antigravity-cli/mcp_config.json",
+    "/home/agent/.gemini/antigravity-cli/media_cas",
+    "/home/agent/.gemini/antigravity-cli/persistent_terminals",
+    "/home/agent/.gemini/antigravity-cli/plugin_data",
+    "/home/agent/.gemini/antigravity-cli/plugins",
+    "/home/agent/.gemini/antigravity-cli/presence",
+    "/home/agent/.gemini/antigravity-cli/rules",
+    "/home/agent/.gemini/antigravity-cli/scratch",
+    "/home/agent/.gemini/antigravity-cli/skills"
+  ],
+  "files": {
+    "/home/agent/.gemini/config/agents/aitown-reviewer/agent.md": "/etc/aitown/agy/reviewer.md",
+    "/home/agent/.gemini/antigravity-cli/settings.json": "/etc/aitown/agy/settings.json"
+  }
 }
