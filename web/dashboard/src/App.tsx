@@ -3,9 +3,10 @@ import { state } from '../js/app/shell.js';
 import { Agents } from './agents/Agents';
 import { Archive } from './archive/Archive';
 import { Board } from './board/Board';
-import { LegacyView } from './bridge/LegacyView';
+import { Health } from './health/Health';
 import { Home } from './home/Home';
 import { Login } from './login/Login';
+import { Metrics } from './metrics/Metrics';
 import { Projects } from './projects/Projects';
 import { FactoryEmpty } from './shell/FactoryEmpty';
 import { Header } from './shell/Header';
@@ -42,8 +43,10 @@ function Screen() {
       return <Agents />;
     case 'projects':
       return <Projects />;
-    default:
-      return <LegacyView />;
+    case 'metrics':
+      return <Metrics />;
+    case 'health':
+      return <Health />;
   }
 }
 

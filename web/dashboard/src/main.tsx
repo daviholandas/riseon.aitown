@@ -16,6 +16,8 @@ import './styles/task-actions.css';
 import './styles/task-team.css';
 import './styles/agents.css';
 import './styles/projects.css';
+import './styles/health.css';
+import './styles/metrics.css';
 
 const container = document.getElementById('app')!;
 const react = createRoot(container);
