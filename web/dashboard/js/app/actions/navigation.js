@@ -5,6 +5,7 @@ import { openCreateItemDialog } from '../../views/create-modal.js';
 import {
   investigate,
   loadAgents,
+  loadArchive,
   loadAutonomy,
   loadAvailableProjects,
   loadCLIs,
@@ -37,6 +38,7 @@ export const navigationActions = {
     if (view === 'overview') loadAutonomy();
     if (view === 'metrics' && !state.metrics.data) loadMetrics();
     if (view === 'health') loadHealth(Boolean(state.health.data));
+    if (view === 'archive') loadArchive();
     notify({ userAction: true });
   },
 
@@ -49,13 +51,28 @@ export const navigationActions = {
     navigationActions.navigate('factory');
   },
   openItem(repo, number, forceReload = false) {
-    state.route = { view: 'detail', repo, number };
+    state.route = { view: 'detail', repo, number, section: null };
     setHash(state.route);
     if (forceReload || state.detail.key !== `${repo}#${number}`) {
       state.detail.data = null;
     }
     if (!state.clis.data) void loadCLIs(true);
     loadDetail(repo, number);
+    notify({ userAction: true });
+  },
+  // null is the factory floor.
+  openTaskSection(section) {
+    state.route = { ...state.route, section };
+    setHash(state.route);
+    window.scrollTo(0, 0);
+    notify({ userAction: true });
+  },
+  openDialog(name) {
+    state.detailUi.dialog = name;
+    notify({ userAction: true });
+  },
+  closeDialog() {
+    state.detailUi.dialog = null;
     notify({ userAction: true });
   },
   setFilter(key, value) {
@@ -76,6 +93,7 @@ export const navigationActions = {
   },
   handleAuthError,
   loadMetrics,
+  loadArchive,
   // The select keeps the focus after a change, so this render cannot wait for it.
   async setMetricsFilter(filter) {
     Object.assign(state.metrics, filter);

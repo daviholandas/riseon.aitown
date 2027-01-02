@@ -2,12 +2,38 @@
 
 export {
   AWAITING_OWNER_MERGE_CHIP,
+  EVENT_KIND_LABELS,
+  PROJECT_PAUSED_MESSAGE,
+  PROJECT_PAUSED_RESUME_NOTE,
+  STAGING_UNCONFIGURED_MESSAGE,
   CLI_LABELS,
   OWNER_ACTION_LABELS,
   PRIORITIES,
   STAGES,
   TYPES,
+  agentText,
+  awaitingOwnerMergeMessage,
+  canFinishWithoutStaging,
+  closureOutcomeLabel,
+  eventText,
+  explainFailure,
+  formatCorrections,
+  formatDateTime,
   formatDurationBetween,
+  formatDurationMs,
+  formatInt,
+  formatPercent,
+  formatSpan,
+  formatTokens,
+  historicalRunNotice,
+  isHistoricalFailedRun,
+  isProjectPaused,
+  isRunActive,
+  isStagingUnconfigured,
+  problemMeta,
+  roleLabel,
+  runCurrentActivity,
+  sanitizeText,
   formatTime,
   isAwaitingOwnerMerge,
   isClosed,
@@ -22,8 +48,9 @@ export {
   workStatusMeta,
 } from '../format.js';
 export { PATHS as iconPaths } from '../icons.js';
-export { itemKey, state, toggleTheme } from '../state.js';
+export { itemKey, state, toggleTheme, traceKey } from '../state.js';
 export { hasClaimConflict } from '../ui.js';
+export { renderSafeMarkdown } from '../markdown.js';
 export { api, ApiError } from '../api.js';
 export { actions } from './actions/index.js';
 export { boot, signedIn } from './controller.js';

@@ -125,6 +125,39 @@ export const api = {
       without_staging: Boolean(withoutStaging),
     });
   },
+  returnItem(repo, number, { from, to, reason, keepCode }) {
+    return request('POST', `${encodeItemPath(repo, number)}/return`, { from, to, reason, keep_code: keepCode });
+  },
+  refineItem(repo, number, note) {
+    return request('POST', `${encodeItemPath(repo, number)}/refine`, { note });
+  },
+  editItem(repo, number, payload) {
+    return request('PATCH', encodeItemPath(repo, number), payload);
+  },
+  deleteItem(repo, number, payload) {
+    return request('DELETE', encodeItemPath(repo, number), payload);
+  },
+  archiveItem(repo, number, reason) {
+    return request('POST', `${encodeItemPath(repo, number)}/archive`, { reason });
+  },
+  unarchiveItem(repo, number) {
+    return request('POST', `${encodeItemPath(repo, number)}/unarchive`, {});
+  },
+  followUpItem(repo, number, payload) {
+    return request('POST', `${encodeItemPath(repo, number)}/follow-up`, payload);
+  },
+  answerReadiness(repo, number, payload) {
+    return request('POST', `${encodeItemPath(repo, number)}/readiness/answers`, payload);
+  },
+  setDivision(repo, number, choice) {
+    return request('PUT', `${encodeItemPath(repo, number)}/division`, choice);
+  },
+  setPartAgent(repo, number, partId, agent) {
+    return request('PUT', `${encodeItemPath(repo, number)}/parts/${encodeURIComponent(partId)}/agent`, agent);
+  },
+  getArchive(before = '') {
+    return request('GET', `/api/v1/archive${before ? `?${new URLSearchParams({ before })}` : ''}`);
+  },
   getAgents() {
     return request('GET', '/api/v1/agents');
   },

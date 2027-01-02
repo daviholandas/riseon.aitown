@@ -37,6 +37,7 @@ export const state = {
     type: 'all',
     priority: 'all',
   },
+  archive: { loading: false, error: null, data: null }, // tasks out of the board
   boardStage: 'in-progress', // the stage that the board shows
   isDragging: false,
   pendingItems: {}, // `${repo}#${number}` -> { action, label, toStage? }
@@ -54,6 +55,7 @@ export function createDetailUiState() {
     scrollToStep: null, // { runId, seq }
     lastAnnounced: {},
     selectedPart: null,
+    dialog: null, // the open form of the task: move | edit | archive | delete | follow_up | approve
     messageDraft: createMessageDraft(),
   };
 }
@@ -96,6 +98,7 @@ export function clearSessionData() {
   state.metrics = { loading: false, error: null, data: null, days: 30, repo: '' };
   state.health = { loading: false, error: null, data: null, pending: null };
   state.detail = { loading: false, error: null, data: null, key: null };
+  state.archive = { loading: false, error: null, data: null };
   state.runTraces = {};
   state.detailUi = createDetailUiState();
   state.isDragging = false;

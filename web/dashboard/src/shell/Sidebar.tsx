@@ -4,6 +4,7 @@ import { t } from '../i18n';
 import { Icon } from '../ui/Icon';
 import { BoardFilters } from './BoardFilters';
 import { activeView, NAV_ITEMS } from './navigation';
+import { TaskMenu } from './TaskMenu';
 
 interface Props {
   desktop: boolean;
@@ -96,6 +97,7 @@ export function Sidebar({ desktop, open, onClose, onExpand, toggleRef }: Props) 
         </nav>
 
         {state.route.view === 'board' && <BoardFilters collapsed={desktop && !open} onExpand={onExpand} />}
+        {state.route.view === 'detail' && <TaskMenu collapsed={desktop && !open} onExpand={onExpand} choose={choose} />}
 
         <div className="sidebar-group sidebar-bottom" role="group" aria-label={t('nav.actionsLabel')}>
           <button

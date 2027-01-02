@@ -3,6 +3,7 @@
 import { applyTheme, notify, state, subscribe } from '../state.js';
 import {
   loadAgents,
+  loadArchive,
   loadAutonomy,
   loadAvailableProjects,
   loadBoard,
@@ -27,13 +28,17 @@ export async function boot() {
 
   window.addEventListener('hashchange', () => {
     const next = parseHash();
+    // Another part of the same task needs no reload.
+    const sameTask = next.view === 'detail' && state.detail.key === `${next.repo}#${next.number}`;
     state.route = next;
     if (next.view === 'detail' && next.repo && next.number != null) {
       if (!state.clis.data) loadCLIs(true);
-      loadDetail(next.repo, next.number);
+      loadDetail(next.repo, next.number, sameTask);
     } else {
       stopAllLivePolling();
-      if (next.view === 'overview') {
+      if (next.view === 'archive') {
+        loadArchive();
+      } else if (next.view === 'overview') {
         loadAutonomy();
       } else if (next.view === 'metrics') {
         loadMetrics(Boolean(state.metrics.data));
@@ -77,6 +82,7 @@ export async function boot() {
     stream.start();
     const extra = [loadProjects(true), loadAgents(true)];
     if (state.route.view === 'overview') extra.push(loadAutonomy());
+    if (state.route.view === 'archive') extra.push(loadArchive());
     if (state.route.view === 'agents') extra.push(loadModels(false), loadCLIs(false));
     if (state.route.view === 'projects') {
       extra.push(loadAvailableProjects(false));

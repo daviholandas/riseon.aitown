@@ -1,6 +1,8 @@
 // Mock fixtures for the Factory dashboard dev server (BOARD-CONTRACT.md).
 // Uses only public placeholder identifiers (octo-org/*, example.com).
 
+import { buildTaskScenario } from './fixtures-task.mjs';
+
 const NOW = new Date('2026-12-29T21:00:00Z').getTime();
 const ago = (mins) => new Date(NOW - mins * 60_000).toISOString();
 
@@ -2790,6 +2792,8 @@ function buildScenario(name) {
       return clone(buildEmptyScenario());
     case 'orchestration':
       return clone(buildOrchestrationScenario());
+    case 'task':
+      return clone(buildTaskScenario(buildRuntimeScenario()));
     case 'many':
       return clone(buildManyScenario());
     case 'error':
