@@ -186,3 +186,52 @@ func (s *Service) confirmTelegramReturn(ctx context.Context, p telegramConfirmat
 	d := tgview.New("✅", msg).Line(tgview.Link("Abrir task", s.dashboardItemURL(p.repo, p.number)))
 	return telegramDocReply(d, telegramItemRows(p.repo, p.number, nil))
 }
+
+// refineView asks the owner to confirm that the task is corrected and the Lead may run again.
+func (a *telegramAPI) refineView(ctx context.Context, repo string, number int, now time.Time) telegramReply {
+	s := a.service
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	c, refusal := s.telegramRefineCardLocked(ctx, repo, number)
+	if refusal != nil {
+		return *refusal
+	}
+	d := tgview.New("🧭", fmt.Sprintf("Refinar #%d de novo?", number)).Fields(
+		tgview.Field{Name: "Task", Value: tgview.Text(sanitizeNotifyTitle(c.issue.Title))},
+	).Line(tgview.Text("O Lead lê o texto atual da task e o motivo da devolução. Corrija o texto antes, se faltar algo."))
+	return a.prepare(telegramConfirmation{repo: repo, number: number, refine: true, digest: contentVersion(c.issue)}, now, d)
+}
+
+func (s *Service) telegramRefineCardLocked(ctx context.Context, repo string, number int) (card, *telegramReply) {
+	refuse := func(out telegramReply) (card, *telegramReply) { return card{}, &out }
+	if s.fatal != nil || s.projects[repo].Repo == "" {
+		return refuse(telegramWarn("Projeto indisponível"))
+	}
+	c, err := s.readCard(ctx, repo, number)
+	if err != nil {
+		return refuse(telegramWarn("Não foi possível ler a task no GitHub"))
+	}
+	if s.telegramReturnSensitive(ctx, c) {
+		return refuse(s.telegramItemWarn(repo, number, "Task sensível: refine pelo painel web."))
+	}
+	if refusal := refineRefusal(c, s.state.data.Items[key(repo, number)]); refusal != nil {
+		return refuse(s.telegramItemWarn(repo, number, refusal.message))
+	}
+	return c, nil
+}
+
+func (s *Service) confirmTelegramRefine(ctx context.Context, p telegramConfirmation) telegramReply {
+	ctx = withOrigin(ctx, actorOwner, sourceTelegram)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	c, refused := s.telegramRefineCardLocked(ctx, p.repo, p.number)
+	if refused != nil {
+		return *refused
+	}
+	if _, refusal := s.requestRefineLocked(ctx, c, s.record(p.repo, p.number), ""); refusal != nil {
+		return s.telegramItemWarn(p.repo, p.number, refusal.message)
+	}
+	d := tgview.New("✅", fmt.Sprintf("O Lead vai refinar #%d de novo", p.number)).
+		Line(tgview.Link("Abrir task", s.dashboardItemURL(p.repo, p.number)))
+	return telegramDocReply(d, telegramItemRows(p.repo, p.number, nil))
+}

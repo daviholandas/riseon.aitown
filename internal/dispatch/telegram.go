@@ -81,6 +81,7 @@ type telegramConfirmation struct {
 	returnReason string
 	keepCode     bool
 	archive      bool
+	refine       bool
 	message      *board.Message         // /orientar (messages_telegram.go)
 	readiness    []readinessAnswerInput // readiness answers (readiness_telegram.go)
 	cancel       string                 // the choice of the Cancel button
@@ -928,6 +929,8 @@ func (a *telegramAPI) confirm(ctx context.Context, p telegramConfirmation, now t
 		return s.confirmTelegramReadiness(ctx, p)
 	case p.returnReason != "":
 		return s.confirmTelegramReturn(ctx, p)
+	case p.refine:
+		return s.confirmTelegramRefine(ctx, p)
 	case p.archive:
 		return a.confirmTelegramArchive(ctx, p, now)
 	default:
