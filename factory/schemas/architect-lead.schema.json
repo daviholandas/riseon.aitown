@@ -76,6 +76,12 @@
         "maxLength": 300
       }
     },
+    "division_reason": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 400,
+      "description": "In Brazilian Portuguese, why the task was divided into parts or kept as a single agent."
+    },
     "plan": {
       "anyOf": [
         {

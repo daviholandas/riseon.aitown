@@ -13,6 +13,7 @@
   "sensitive_reasons": [
     "Modifies inbound authentication middleware in src/auth/webhook.go."
   ],
+  "division_reason": "Dividida em verificação de assinatura e handler HTTP porque possuem um contrato claro e arquivos separados.",
   "plan": {
     "contract": "verify(header, body) returns nil only for a valid HMAC-SHA256 signature. The handler calls it before it reads the payload.",
     "parts": [

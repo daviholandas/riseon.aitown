@@ -98,3 +98,24 @@ type Message struct {
 	State string    `json:"state"`
 	RunID string    `json:"run_id,omitempty"`
 }
+
+// Modes of dividing a task (issue #145).
+const (
+	DivisionLead   = "lead"
+	DivisionDivide = "divide"
+	DivisionSingle = "single"
+)
+
+// DivisionChoice is what the owner asked for on a task.
+type DivisionChoice struct {
+	Mode   string  `json:"mode"`             // "lead" | "divide" | "single"
+	Agents []Agent `json:"agents,omitempty"` // empty means the whole engineering team
+}
+
+// DivisionView is what the item shows about its division.
+type DivisionView struct {
+	Mode     string  `json:"mode"`
+	Agents   []Agent `json:"agents"`
+	Reason   string  `json:"reason,omitempty"`
+	Editable bool    `json:"editable"`
+}

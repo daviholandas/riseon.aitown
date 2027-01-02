@@ -25,16 +25,13 @@ var noRoomWait = noRoomBackoff
 // configuration and the note for the agent that takes over.
 func (s *Service) assignAgentLocked(c card, r *record, x *execution, run *board.Run, w agentWork) (changed bool) {
 	entry := *w.Agent
-	if r.AgentChains == nil {
-		r.AgentChains = map[string][]AgentEntry{}
-	}
 	if chain := s.chainFor(r, w.Role); len(r.AgentChains[w.Role]) == 0 || !slices.Contains(chain, entry) {
 		// Taken from the current configuration: the item had none yet, or it waited and took a new one.
-		r.AgentChains[w.Role] = s.choices.current(w.Role, s.models).Entries
+		s.pinRoleLocked(r, w.Role)
 	}
 	// The review belongs to the development: an order saved while the Engineer works is for the next item.
 	if w.Role == "engineer" && len(r.AgentChains["reviewer"]) == 0 {
-		r.AgentChains["reviewer"] = s.choices.current("reviewer", s.models).Entries
+		s.pinRoleLocked(r, "reviewer")
 	}
 	// Notified stays: a run that never starts goes back to the same wait, which was already reported.
 	w.Waiting, w.WaitingSince, w.NotBefore = "", time.Time{}, time.Time{}

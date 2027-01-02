@@ -252,7 +252,16 @@ The starting order is the `agents` list of `factory/config/roles.yaml`:
 
 The owner's choice is kept in `agents.json` in the state volume. A role without one takes over the choice in `models.json`: a Claude subscription becomes Claude Code, a Codex subscription becomes Codex (the Lead's stays in Hermes), and the other providers stay in Hermes, in the same order. `models.json` is only read, so turning the runtime off goes back to it.
 
-An item keeps the order it started with: the Lead's from its first Lead run, the Engineer's and the Reviewer's from its first Engineer run. A card that waits for an agent takes an order saved while it waits.
+An item keeps the teams it started with (both order and `good_at` labels): the Lead's from its first Lead run, the Engineer's and the Reviewer's from its first Engineer run. A card that waits for an agent takes an order saved while it waits.
+
+### Engineering and review teams
+
+The engineering and review teams have up to 8 members each; Lead and Housekeeper keep up to 4. Each member may carry `good_at`: up to 5 short labels (1 to 24 characters: letters, digits, space and hyphen) stored beside `AgentEntry` in `agents.json`. Existing `agents.json` files load unchanged and become the teams.
+
+- **Reviewer reservation:** Before admitting an Engineer run (including a takeover after a failure), accepting a Lead plan, or applying `split`, `add` or `assign`, the dispatcher checks that the review team can still supply the needed independent reviewers (1 for a common task, 2 for a sensitive task) with no company in common with any author or with each other. A reviewer held by quota still counts for reservation; a reviewer whose CLI is unavailable, unsigned, or not checked does not. If nobody is left, the card waits with the pt-BR reasons and the rule is never relaxed.
+- **Two reviews for a sensitive task:** A common task runs one `full` review (behavior and security). A sensitive task runs two sequential reviews on the exact same head: first `behavior` (against acceptance criteria), then `security` (security only). The second prompt and checkout never contain anything from the first review, not even that it exists. The second reviewer cannot share a company with any author or with the first reviewer, checked when chosen and again when accepted. Both reviews run even when the first asks for changes; any `changes_requested` produces a combined `changes_requested` with both findings labelled by kind. A new head clears both reviews. An item that becomes sensitive after a first approval needs the `security` review before advancing. An item already in `pull-request` reviewed before this version is not sent back.
+- **Idempotency:** Each review posts its own GitHub marker (`<!-- aitown:review:<run-id> -->`), so restarts in the middle of either review or between them do not duplicate comments or re-run completed reviews.
+- **Views and notifications:** Each item exposes `reviews` (`kind`, `state`, `agent`, `run_id`, `tokens`) and each reviewer run keeps `review_kind` so task metrics show the cost of each review. `ReviewedHead` and `Review` keep the combined result, set only when all needed reviews complete (or already refused). Notifications and Telegram send one message for the combined result.
 
 A CLI receives work only when the runtime reports it `available`, `signed_in` and `check_ok`. The Reviewer never comes from a company that wrote part of the branch, counted through gateways (pi with GLM is Z.AI). When nobody can take the work, the card waits, says why for each choice and continues by itself. Nobody sets a number of agents; `429` and `stop_reason: no_room` keep the run in the queue and count as nothing.
 
@@ -295,7 +304,8 @@ The Lead may divide a task into parts with a plan in its specification ([orchest
 - Stopping the item, or pausing its project with stop, ends every run and saves the work of the parts. Retrying runs the failed parts again.
 - The branches of the parts are deleted when the pull request is merged, the task is closed or the plan is replaced.
 - The budgets of the parts must fit in what is left of `task_token_limit`. Raise it if the Lead's plans do not fit.
-- The item detail has `plan`: the parts with their state, runs, tokens and branch, and the history of the Lead's decisions.
+- The item detail has `division` (`mode`, `agents`, `reason`, `editable`) and `plan`: the parts with their state, runs, tokens and branch, and the history of the Lead's decisions.
+- `PUT /api/v1/items/{owner}/{repo}/{number}/division` (and optional `division` on `POST /api/v1/items`) sets `mode` (`lead`, `divide`, `single`) and allowed engineering team `agents` until the first Engineer run starts (`409` after that, `400` outside the team). `PUT /api/v1/items/{owner}/{repo}/{number}/parts/{id}/agent` overrides a part's agent (or resets to `null`) while waiting for approval and returns `409` on concurrent issue edits ([orchestration.md](orchestration.md#division-reason-and-owner-choice)). Neither route is exposed to the coordinator.
 
 ### Messages
 
@@ -322,7 +332,7 @@ A run that does not succeed gives its instructions back to the run that continue
 
 The **Agentes** screen shows each CLI (version, login, how to renew it with a command on the server, last check, result of each model, runs that fit now) and the order of each role, which can be edited and tested before saving. It never asks for a credential.
 
-- `GET /api/v1/clis`: `enabled`, `warning`, `limits`, `clis` and `roles`. `enabled: false` without the runtime.
-- `PUT /api/v1/clis/roles/{role}` with `{"entries": [{"cli","provider","model"}], "version": N}`, and `DELETE` with `{"version": N}` to restore the default. HTTP 409 on a stale version. With the runtime, `PUT` and `DELETE /api/v1/models/{role}` answer 409.
+- `GET /api/v1/clis`: `enabled`, `warning`, `limits`, `clis` and `roles`. `enabled: false` without the runtime. Each role entry includes `good_at`, and `engineer`/`reviewer` include `review_warning` (pt-BR) when the configured teams could leave too few independent reviewers, naming the conflicting company.
+- `PUT /api/v1/clis/roles/{role}` with `{"entries": [{"cli","provider","model","good_at":[...]}], "version": N}`, and `DELETE` with `{"version": N}` to restore the default. Omitting `good_at` on an entry keeps the saved labels for that same entry; sending `[]` clears them. HTTP 409 on a stale version. With the runtime, `PUT` and `DELETE /api/v1/models/{role}` answer 409.
 - `POST /api/v1/clis/roles/{role}/test` with `{"entry": {...}}`: `POST /clis/{cli}/check` on the runtime, or the model test of Hermes.
 - Each run of an item has `cli`, `took_over_from`, `takeover_reason`, `next_step`, `work_note` and `queue_note`.

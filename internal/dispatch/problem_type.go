@@ -26,6 +26,7 @@ const (
 	reasonSensitivePolicy      = "A política de caminhos sensíveis da branch padrão está indisponível ou inválida."
 	reasonPRNotDraft           = "O trabalho não foi salvo porque o PR não pode voltar a rascunho."
 	reasonReviewNotIndependent = "A revisão não usou um provedor independente no head esperado."
+	reasonSecondReviewer       = "Não há modelo independente configurado para a segunda revisão desta tarefa sensível. Configure outro provedor para o Reviewer na tela Agentes e tente novamente."
 	reasonTokenLimitPrefix     = "A execução foi interrompida por atingir o limite rígido de tokens"
 	reasonUnconfirmedResult    = "O Hermes terminou sem confirmar o resultado ou o consumo. Tente novamente e, se persistir, peça ao operador para verificar os logs locais."
 )
@@ -299,6 +300,16 @@ var reasonCatalog = []reasonEntry{
 		exact:         reasonReviewNotIndependent,
 		actor:         "Dono",
 		ownerAction:   "Configure um provedor diferente para o Reviewer na tela Agentes e clique em Tentar novamente.",
+		needsOwner:    true,
+		causeKey:      "provider:independence",
+		countsAttempt: true,
+	},
+	{
+		id:            "second_reviewer",
+		typ:           ProblemProvider,
+		exact:         reasonSecondReviewer,
+		actor:         "Dono",
+		ownerAction:   "Configure outro provedor para o Reviewer na tela Agentes e clique em Tentar novamente.",
 		needsOwner:    true,
 		causeKey:      "provider:independence",
 		countsAttempt: true,

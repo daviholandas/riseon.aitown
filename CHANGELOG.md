@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added (engineering and review teams, #171)
+- **Team configuration and strengths:** engineering and review teams accept up to 8 members (Lead and Housekeeper keep 4). Each role entry may carry `good_at` (up to 5 short labels, 1–24 chars) stored beside `AgentEntry` in `agents.json`, preserved when omitted on `PUT /api/v1/clis/roles/{role}` and pinned per running task. Existing `agents.json` files load unchanged.
+- **Independent reviewer reservation:** `checkReviewersLocked` reserves 1 independent reviewer for common tasks and 2 for sensitive tasks (counting quota-held members, excluding unavailable/unsigned/unchecked CLIs) across `checkLeadPlanLocked`, `split`/`add`/`assign` actions, and Engineer `chooseLocked` takeovers. `GET /api/v1/clis` exposes `review_warning` on `engineer` and `reviewer` naming the conflicting company.
+- **Two reviews for sensitive tasks:** sensitive tasks run `behavior` then `security` sequentially on the same head from distinct companies (and distinct from every author), with zero leakage from the first answer into the second prompt or checkout. Both run even when the first requests changes; combined findings are labelled by kind. Items expose `reviews`, runs keep `review_kind`, GitHub markers remain idempotent across restarts, items becoming sensitive after one approval require the second review, legacy PRs already in `pull-request` are not sent back, and notifications stay one message per combined result.
+
+### Added (explained and controllable task division)
+- **Division reason:** with the agent runtime, the Lead always returns `division_reason` (pt-BR, 1–400 chars), saved in the specification (`<!-- aitown:division -->`) so the approval digest covers it, shown on the item view and in one line on Telegram. Older issues and Hermes-only installations keep working unchanged.
+- **Owner division choice per task:** `PUT /api/v1/items/{owner}/{repo}/{number}/division` (and optional `division` on `POST /api/v1/items`) sets `mode` (`lead`, `divide`, `single`) and allowed `agents` from the engineering team until the first Engineer run starts. Contradicting specs go back to Refinement and drop approval; compatible ones keep everything. Chosen agents restrict and order runs, parts, fallbacks, corrections, `assign`, `split`, and `add`. Hermes has no route to change this choice.
+- **Part agent before approval:** `PUT /api/v1/items/{owner}/{repo}/{number}/parts/{id}/agent` overrides a part's agent (or resets to `null`) while waiting for approval, rewriting the plan table and block with a new digest and returning HTTP 409 on concurrent issue edits.
+- **Balanced Lead guidance:** `architect-lead/SOUL.md` and `planPrompt` describe the Lead as orchestrator with balanced criteria and 3 short examples each for dividing vs. keeping one agent.
+
 ### Added (Housekeeper: repairs by code)
 - **Stopped tasks go on by themselves:** besides an interrupted run, a factory failure, a lost checkout and a sandbox that ran out of memory continue after the dispatcher verified that the cause is gone, at most twice per task and without using an attempt. A sandbox only continues with more memory than before.
 - **Health feed:** the watchdog of the factory server writes what it found, with a cleaned log tail of the failing container, to a file the dispatcher reads (`docs/v2/bright-watchdog.md`).

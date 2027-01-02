@@ -145,6 +145,8 @@ func (f *fakeAgents) serve(hermes bool) http.HandlerFunc {
 	}
 }
 
+const agentSpecOutput = `{"role":"architect-lead","summary":"Spec ready","spec_path":"specs/spec.md","spec_markdown":"Plan the change","acceptance_criteria":["Exercise the behavior"],"owner_questions":[],"sensitive":false,"sensitive_reasons":[],"division_reason":"A tarefa é pequena e sequencial, então um agente resolve tudo."}`
+
 func (f *fakeAgents) start(w http.ResponseWriter, r *http.Request, hermes bool) {
 	var seen seenRun
 	var out result
@@ -193,7 +195,7 @@ func (f *fakeAgents) start(w http.ResponseWriter, r *http.Request, hermes bool) 
 	}
 	switch seen.role {
 	case "lead":
-		out.Summary = specOutput
+		out.Summary = agentSpecOutput
 	case "engineer":
 		out.Summary = engineerOutput
 		if next.files == nil && next.failure == "" && next.stop == "" && next.summary == "" {
@@ -267,6 +269,7 @@ func (f *agentFixture) restart(t *testing.T) {
 	// The runtime is configured before New reads the state.
 	f.start(t)
 	f.connect()
+	f.s.refreshCLIs(context.Background())
 	f.cookie = loginFixture(t, f.fixture)
 }
 
@@ -373,5 +376,6 @@ func (f *agentFixture) connectServers(t *testing.T) {
 	t.Cleanup(f.hermesServer.Close)
 	t.Cleanup(f.runtimeServer.Close)
 	f.connect()
+	f.s.refreshCLIs(context.Background())
 	f.cookie = loginFixture(t, f.fixture)
 }

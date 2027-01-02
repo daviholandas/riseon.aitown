@@ -517,7 +517,7 @@ func TestMessageChangingTheScopeNeedsANewApproval(t *testing.T) {
 	f.agents.script(cliClaude, running("half.txt"))
 	f.f.labelStage("ready", testOwner)
 	f.working(t, "engineer", 1)
-	f.agents.script(cliHermes, step{summary: strings.Replace(specOutput, "Plan the change", "Plan the change and the export", 1)})
+	f.agents.script(cliHermes, step{summary: strings.Replace(agentSpecOutput, "Plan the change", "Plan the change and the export", 1)})
 	code, m, body := f.write(t, map[string]any{"id": "s1", "to": "engineer", "mode": "guide", "text": "Export to CSV too.", "changes_scope": true})
 	if code != 202 || m.To != "lead" {
 		t.Fatalf("scope: %d %+v %s", code, m, body)

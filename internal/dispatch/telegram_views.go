@@ -564,6 +564,10 @@ func (s *Service) telegramItem(item board.Item, runs []board.Run, plan *board.Pl
 		checks := telegramChecks[item.PR.Checks]
 		add("PR", tgview.Join(" · ", tgview.Link("#"+strconv.Itoa(item.PR.Number), item.PR.URL), tgview.Text(checks)))
 	}
+	if item.Division != nil && item.Division.Reason != "" {
+		reasonLine := strings.Join(strings.Fields(cleanOwnerText(item.Division.Reason, 400)), " ")
+		add("Divisão", tgview.Text(truncateRunes(reasonLine, 160)))
+	}
 	d.Fields(fields...)
 	if plan != nil && len(plan.Parts) > 0 {
 		var rows [][]tgview.HTML

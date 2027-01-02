@@ -146,6 +146,8 @@ func (s *Service) Handler() http.Handler {
 	mux.HandleFunc("GET /api/v1/items/{owner}/{repo}/{number}/runs/{run_id}", s.runTrace)
 	mux.HandleFunc("GET /api/v1/items/{owner}/{repo}/{number}/messages", s.getMessages)
 	mux.HandleFunc("POST /api/v1/items/{owner}/{repo}/{number}/messages", s.postMessage)
+	mux.HandleFunc("PUT /api/v1/items/{owner}/{repo}/{number}/division", s.putDivision)
+	mux.HandleFunc("PUT /api/v1/items/{owner}/{repo}/{number}/parts/{id}/agent", s.putPartAgent)
 	mux.HandleFunc("POST /api/v1/items", s.create)
 	mux.HandleFunc("POST /api/v1/items/{owner}/{repo}/{number}/move", s.move)
 	mux.HandleFunc("POST /api/v1/items/{owner}/{repo}/{number}/retry", s.retry)
@@ -280,6 +282,7 @@ func (s *Service) detail(w http.ResponseWriter, r *http.Request) {
 type createItemRequest struct {
 	Repo, Title, Body, Type, Priority string
 	Sensitive                         bool
+	Division                          *board.DivisionChoice `json:"division,omitempty"`
 }
 
 type itemActionError struct {
@@ -322,6 +325,19 @@ func (s *Service) createItem(ctx context.Context, req createItemRequest) (board.
 		s.mu.Unlock()
 		return board.Item{}, &itemActionError{503, "Despachante indisponível."}
 	}
+	var division *board.DivisionChoice
+	if req.Division != nil {
+		if !s.agentMode() {
+			s.mu.Unlock()
+			return board.Item{}, &itemActionError{409, "A escolha de divisão precisa do runtime de agentes."}
+		}
+		choice, status, msg := s.validateDivisionLocked(nil, *req.Division, req.Sensitive)
+		if status != 0 {
+			s.mu.Unlock()
+			return board.Item{}, &itemActionError{status, msg}
+		}
+		division = &choice
+	}
 	s.mu.Unlock()
 	var i issue
 	labels := []string{"stage:backlog", "type:" + req.Type, "priority:" + req.Priority}
@@ -339,6 +355,23 @@ func (s *Service) createItem(ctx context.Context, req createItemRequest) (board.
 	if s.fatal != nil {
 		s.mu.Unlock()
 		return board.Item{}, &itemActionError{503, "Despachante indisponível."}
+	}
+	if division != nil {
+		k := key(repo, i.Number)
+		_, existed := s.state.data.Items[k]
+		rec := s.record(repo, i.Number)
+		prevDivision, prevEvents := rec.Division, rec.DivisionEvents
+		rec.Division = division
+		recordDivisionEvent(rec, divisionEventText(*division))
+		if s.save() != nil {
+			if !existed {
+				delete(s.state.data.Items, k)
+			} else {
+				rec.Division, rec.DivisionEvents = prevDivision, prevEvents
+			}
+			s.mu.Unlock()
+			return board.Item{}, &itemActionError{503, "Despachante indisponível."}
+		}
 	}
 	c.item.AllowedMoves = moves(c, nil)
 	s.bumpItemEpochLocked(key(repo, i.Number))
