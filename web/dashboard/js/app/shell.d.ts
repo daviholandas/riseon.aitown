@@ -27,7 +27,22 @@ export interface Run {
   risks?: string[];
   tests_run?: { command: string; passed: boolean; details: string }[];
   input_tokens?: number;
+  fresh_input_tokens?: number;
+  cached_input_tokens?: number;
   output_tokens?: number;
+  usage_unknown?: boolean;
+  queue_note?: string;
+  took_over_from?: string;
+  takeover_reason?: string;
+  work_note?: string;
+  next_step?: string;
+  failure_kind?: string;
+  retry_at?: string | null;
+  problems?: { field: string; problem: string }[];
+  problem_type?: string;
+  problem_reason_id?: string;
+  problem_actor?: string;
+  problem_owner_action?: string;
   state?: string;
   role?: string;
   cli?: string | null;
@@ -199,6 +214,10 @@ export interface TraceStep {
   command?: string;
   output?: string;
   reason?: string;
+  provider?: string;
+  model?: string;
+  input_tokens?: number;
+  output_tokens?: number;
   exit_code?: number | null;
   duration_ms?: number | null;
   truncated?: boolean;
@@ -267,6 +286,7 @@ export const state: {
     dialog: TaskDialog | null;
     expandedRuns: Set<string>;
     expandedSteps: Set<string>;
+    autoOpenedRuns?: Set<string>;
     diagnosticsOpen: Set<string>;
     runFilters: Record<string, 'all' | 'problems' | undefined>;
     /** Answers of the owner to a blocked run, by `${itemKey}:${runId}`. */
@@ -279,6 +299,7 @@ export const state: {
       sending: boolean;
       error: string | null;
       pendingId: string | null;
+      pendingSignature?: string | null;
       pendingPayload: { to: string; mode: string; text: string; changesScope: boolean } | null;
     };
   };
@@ -360,33 +381,61 @@ export class ApiError extends Error {
 export const iconPaths: Record<string, string[]>;
 
 export const EVENT_KIND_LABELS: Record<string, string>;
+export const NO_DATA: string;
 export const PROJECT_PAUSED_MESSAGE: string;
 export const PROJECT_PAUSED_RESUME_NOTE: string;
+export const REVIEW_DECISION_LABELS: Record<string, string>;
+export const RUN_STATE_LABELS: Record<string, string>;
 export const STAGING_UNCONFIGURED_MESSAGE: string;
+export const STEP_KIND_LABELS: Record<string, string>;
+export const STEP_STATUS_LABELS: Record<string, string>;
+
+export interface TraceSummary {
+  available: boolean;
+  stepCount: number;
+  commands: number;
+  failedCommands: number;
+  switches: number;
+  errors: number;
+  inputTokens: number | null;
+  outputTokens: number | null;
+  totalTokens: number | null;
+  currentStep: TraceStep | null;
+  activeProvider: string | null;
+  activeModel: string | null;
+}
 
 /** "Codex · openai / gpt-6.2-sol" of a run. */
-export function agentText(run: Run): string;
+export function agentText(run: Run, provider?: string | null, model?: string | null): string;
 export function awaitingOwnerMergeMessage(item: BoardItem): string;
 export function canFinishWithoutStaging(item: BoardItem, projects?: Project[]): boolean;
 export function closureOutcomeLabel(item: TaskDetail): string;
 export function eventText(event: { kind: string; text: string }): string;
-export function explainFailure(input: { item: TaskDetail; run: Run | null; trace?: Trace | null }): { id: string; what: string; why: string; next: string; known: boolean };
+export function explainFailure(input: { item?: TaskDetail; run: Run | null; trace?: Trace | null }): { id: string; what: string; why: string; next: string; known: boolean };
 export function formatCorrections(value: TaskMetrics['corrections']): string;
 export function formatDateTime(value: string | null | undefined): string;
 export function formatDurationMs(ms: number | null | undefined): string;
+export function formatInputTokensLine(run: Run, totalInput: number | null | undefined): string;
 export function formatInt(value: number | null | undefined): string;
+export function formatNullable(value: unknown, formatter?: (val: unknown) => string): string;
 export function formatPercent(value: number | null | undefined): string;
+export function formatReviewFindings(review: Run['review']): string | null;
 export function formatSpan(hours: number | null | undefined): string;
+export function formatTimeSec(value: string | null | undefined): string;
 export function formatTokens(value: number | null | undefined): string;
 export function historicalRunNotice(item: BoardItem, run: Run): string | null;
 export function isHistoricalFailedRun(item: BoardItem, run: Run | null): boolean;
+export function isProblemStep(step: TraceStep | null | undefined): boolean;
 export function isProjectPaused(item: BoardItem, projects?: Project[]): boolean;
 export function isRunActive(run: Run | null | undefined, trace?: Trace | null): boolean;
 export function isStagingUnconfigured(item: BoardItem, projects?: Project[]): boolean;
 export function problemMeta(item: TaskDetail, run?: Run | null): { type: string; typeLabel: string; reason: string; actor: string; ownerAction: string } | null;
 export function roleLabel(role: string | undefined): string;
+export function runAgentNotes(run: Run): string[];
 export function runCurrentActivity(run: Run, trace?: Trace | null): string;
 export function sanitizeText(text: string): string;
+export function shortenRunSummary(raw: string | null | undefined, maxLen?: number): { text: string; full: string; truncated: boolean };
+export function summarizeTrace(trace: Trace | null | undefined, run?: Run | null): TraceSummary;
 export function renderSafeMarkdown(text: string): Node;
 export function traceKey(repo: string, number: number, runId: string): string;
 export function formatTime(value: string | undefined): string;

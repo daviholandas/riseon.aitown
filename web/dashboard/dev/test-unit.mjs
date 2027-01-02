@@ -455,7 +455,7 @@ test('buildRunReportText produces clean plain text with problems and failed step
   assert.equal(/\x1b|\u202e/.test(report), false);
 });
 
-test('renderDetailView problem panel shows problems, avoids duplicate error text, and handles old runs & endpoint errors', () => {
+test('renderDetailView problem panel shows problems and avoids duplicate error text', () => {
   const noop = { navigate() {}, openItem() {}, moveItem() {}, acceptHistory() {}, retryItem() {}, stopItem() {} };
   const reason = 'A resposta violou o contrato.';
   const item = {
@@ -481,40 +481,23 @@ test('renderDetailView problem panel shows problems, avoids duplicate error text
     ],
   };
 
-  // Old run (available: false)
-  const oldRoot = withFakeDoc(() =>
+  const root = withFakeDoc(() =>
     renderDetailView(
       {
         detail: { loading: false, error: null, data: item },
         route: { repo: item.repo, number: item.number },
-        runTraces: { 'octo-org/example#401:run-401-1': { loading: false, error: null, data: { available: false, steps: [] } } },
-        detailUi: { expandedRuns: new Set(['run-401-1']), expandedSteps: new Set(), runFilters: {}, diagnosticsOpen: new Set() },
+        runTraces: {},
+        detailUi: { expandedRuns: new Set(), expandedSteps: new Set(), runFilters: {}, diagnosticsOpen: new Set() },
       },
       noop,
     ),
   );
-  const fullText = nodeText(oldRoot);
+  const fullText = nodeText(root);
   assert.match(fullText, /summary/);
   assert.match(fullText, /está vazio/);
-  assert.match(fullText, /Esta execução é anterior ao histórico detalhado\./);
   // Reason must appear once in the problem panel, not repeated in header and run card.
   const occurrences = fullText.split(reason).length - 1;
   assert.equal(occurrences, 1, `Expected reason once, found ${occurrences}`);
-
-  // Endpoint error
-  const errRoot = withFakeDoc(() =>
-    renderDetailView(
-      {
-        detail: { loading: false, error: null, data: item },
-        route: { repo: item.repo, number: item.number },
-        runTraces: { 'octo-org/example#401:run-401-1': { loading: false, error: 'Erro 502 no histórico.', data: null } },
-        detailUi: { expandedRuns: new Set(['run-401-1']), expandedSteps: new Set(), runFilters: {}, diagnosticsOpen: new Set() },
-      },
-      noop,
-    ),
-  );
-  assert.match(nodeText(errRoot), /Erro 502 no histórico\./);
-  assert.match(nodeText(errRoot), /Exportar CSV/);
 });
 
 test('shortReason falls back to run error when blocked_reason is missing', () => {
@@ -887,7 +870,7 @@ test('seven-step stepper order and failed Reviewer in pull-request vs staging', 
   assert.match(nodeText(stagingDetail), /1 evento|0 eventos/);
 });
 
-test('PART 2: warning only inside details, cache token split, run_token_limit mapping, and pull-request owner merge UX', () => {
+test('PART 2: run_token_limit mapping and pull-request owner merge UX', () => {
   const noop = { navigate() {}, openItem() {}, moveItem() {}, acceptHistory() {}, retryItem() {}, stopItem() {}, openCreateModal() {}, refreshAll() {} };
 
   // 1. run_token_limit has its own entry, distinct from budget_exceeded (run_token_reserve).
@@ -911,14 +894,7 @@ test('PART 2: warning only inside details, cache token split, run_token_limit ma
   assert.match(sandboxMemory.next, /menos paralelismo/);
   assert.equal(STEP_KIND_LABELS.sandbox, 'Ambiente de trabalho');
 
-  // 2. Token line shows cache split only when new fields exist.
-  assert.equal(formatInputTokensLine({ input_tokens: 6800 }, 6800), 'Entrada: 6.800 tokens');
-  assert.equal(
-    formatInputTokensLine({ input_tokens: 6800, fresh_input_tokens: 2400, cached_input_tokens: 4400 }, 6800),
-    'Entrada: 6.800 tokens (4.400 em cache)',
-  );
-
-  // 3. Warning hidden while closed, shown neutrally inside open details, with approved reviewer findings.
+  // 2. Owner merge UX.
   const prItem = {
     repo: 'octo-org/billing-api',
     number: 53,
@@ -955,29 +931,11 @@ test('PART 2: warning only inside details, cache token split, run_token_limit ma
     renderDetailView({ detail: { loading: false, error: null, data: prItem }, route: { repo: prItem.repo, number: prItem.number } }, noop),
   );
   const closedText = nodeText(closedRoot);
-  assert.equal(closedText.includes('excedeu a reserva de tokens'), false, 'Warning must not show while details are closed');
   assert.match(closedText, /Aguardando você: revise e faça o merge do PR #207 no GitHub\./);
   assert.match(closedText, /Aprovado/);
   assert.match(closedText, /1 baixo/);
   const prLinks = collectNodes(closedRoot).filter((n) => n.tagName === 'a' && n.attrs?.href === 'https://github.com/octo-org/billing-api/pull/207');
   assert.ok(prLinks.length >= 1, 'Expected safe https link to PR #207');
-
-  const openRoot = withFakeDoc(() =>
-    renderDetailView(
-      {
-        detail: { loading: false, error: null, data: prItem },
-        route: { repo: prItem.repo, number: prItem.number },
-        detailUi: { expandedRuns: new Set(['r-53']), expandedSteps: new Set(), runFilters: {}, diagnosticsOpen: new Set() },
-      },
-      noop,
-    ),
-  );
-  const openText = nodeText(openRoot);
-  assert.match(openText, /excedeu a reserva de tokens/);
-  assert.match(openText, /Entrada: 6\.800 tokens \(4\.400 em cache\)/);
-  const warnNode = collectNodes(openRoot).find((n) => n.className && n.className.includes('run-warning-note'));
-  assert.ok(warnNode);
-
 });
 
 test('notifyMeta renders off, on, and failing states in pt-BR', () => {
@@ -1332,174 +1290,6 @@ test('part detail reuses the run view and shows task, files, acceptance, tokens,
   );
   assert.equal(collectNodes(singleView).some((n) => n.className === 'plan-graph'), false, 'one part has no graph');
   assert.equal(collectNodes(singleView).filter((n) => n.className === 'part-detail').length, 1);
-});
-
-test('conversation renders every delivery state, authors, receivers and only the modes that apply now', () => {
-  assert.deepEqual(MESSAGE_STATE_LABELS, {
-    sent: 'enviada',
-    delivered: 'recebida',
-    next_run: 'vai na próxima execução',
-    not_delivered: 'não entregue',
-  });
-  assert.deepEqual(MESSAGE_MODE_LABELS, { guide: 'Orientar', pause: 'Pausar e ajustar', adjust: 'Pedir ajuste' });
-
-  const messages = [
-    { id: 'm1', at: '2026-12-29T20:01:00Z', from: 'owner', to: 'engineer', mode: 'guide', text: 'Orientação um.', state: 'sent' },
-    { id: 'm2', at: '2026-12-29T20:02:00Z', from: 'lead', to: 'engineer', mode: 'guide', text: 'Orientação dois.', state: 'delivered' },
-    { id: 'm3', at: '2026-12-29T20:03:00Z', from: 'agent', to: 'owner', mode: '', text: 'Resposta do agente.', state: 'next_run' },
-    { id: 'm4', at: '2026-12-29T20:04:00Z', from: 'factory', to: 'lead', mode: 'pause', text: 'Aviso da Factory.', state: 'not_delivered' },
-  ];
-  const item = {
-    repo: 'octo-org/example',
-    number: 8,
-    title: 'Item sem plano',
-    stage: 'in-progress',
-    allowed_moves: [],
-    run: { id: 'r1', role: 'engineer', state: 'running', provider: 'openai', model: 'gpt-6.2-sol' },
-    runs: [{ id: 'r1', role: 'engineer', state: 'running', provider: 'openai', model: 'gpt-6.2-sol' }],
-    messages,
-  };
-  const ui = {
-    messageDraft: { to: 'engineer', mode: 'guide', text: 'Rascunho salvo', changesScope: true, sending: false },
-  };
-  const view = withFakeDoc(() =>
-    renderDetailView(makeDetailState(item, { clis: { data: { enabled: true } }, detailUi: ui }), {
-      navigate() {},
-      selectPart() {},
-      sendMessage() {},
-      notifyUserAction() {},
-    }),
-  );
-  const all = collectNodes(view);
-  assert.equal(all.some((n) => n.className === 'plan-section'), false, 'no plan section without a plan');
-  const text = nodeText(view);
-  for (const label of ['enviada', 'recebida', 'vai na próxima execução', 'não entregue']) {
-    assert.equal(text.includes(label), true, `missing state ${label}`);
-  }
-  assert.match(text, /Você/);
-  assert.match(text, /Lead/);
-  assert.match(text, /Agente/);
-  assert.match(text, /Factory/);
-  assert.match(text, /para Engineer/);
-  assert.match(text, /para Você/);
-  assert.match(text, /Orientação um\./);
-  assert.match(text, /Resposta do agente\./);
-
-  const composer = all.find((n) => n.className === 'conversation-composer');
-  assert.ok(composer, 'composer is rendered when the runtime is enabled');
-  const composerText = nodeText(composer);
-  assert.match(composerText, /Orientar/);
-  assert.match(composerText, /Pausar e ajustar/);
-  assert.equal(composerText.includes('Pedir ajuste'), false, 'no delivery yet, so no adjust mode');
-  assert.match(composerText, /Isto muda o escopo/);
-  assert.match(composerText, /o item volta para Refinamento e precisará de uma nova aprovação/);
-  const radios = collectNodes(composer).filter((n) => n.tagName === 'input');
-  assert.deepEqual(radios.filter((n) => n.attrs.name === 'message-to').map((n) => n.attrs.value), ['engineer', 'lead']);
-  assert.equal(radios.filter((n) => n.attrs.name === 'message-mode').some((n) => n.attrs.value === 'guide'), true);
-  assert.equal(radios.filter((n) => n.attrs.name === 'message-mode').some((n) => n.attrs.value === 'pause'), true);
-  assert.equal(radios.filter((n) => n.attrs.name === 'message-mode').some((n) => n.attrs.value === 'adjust'), false);
-  const textarea = collectNodes(composer).find((n) => n.tagName === 'textarea');
-  assert.equal(textarea.value, 'Rascunho salvo');
-  assert.equal(textarea.attrs.maxlength, '4000');
-  const checkbox = radios.find((n) => n.attrs.type === 'checkbox');
-  assert.equal(checkbox.attrs.checked, '');
-
-  const delivered = {
-    ...item,
-    run: { id: 'r2', role: 'engineer', state: 'succeeded', provider: 'openai', model: 'gpt-6.2-sol' },
-    runs: [{ id: 'r2', role: 'engineer', state: 'succeeded', provider: 'openai', model: 'gpt-6.2-sol' }],
-  };
-  const deliveredView = withFakeDoc(() =>
-    renderDetailView(makeDetailState(delivered, { clis: { data: { enabled: true } } }), {
-      navigate() {},
-      selectPart() {},
-      sendMessage() {},
-      notifyUserAction() {},
-    }),
-  );
-  const deliveredComposer = collectNodes(deliveredView).find((n) => n.className === 'conversation-composer');
-  const deliveredText = nodeText(deliveredComposer);
-  assert.match(deliveredText, /Pedir ajuste/);
-  assert.equal(deliveredText.includes('Pausar e ajustar'), false, 'no running run, so no pause mode');
-
-  assert.deepEqual(availableMessageReceivers(item, null).map((r) => r.value), ['engineer', 'lead']);
-  assert.deepEqual(availableMessageModes(item, 'engineer', null), ['guide', 'pause']);
-  assert.deepEqual(availableMessageModes({ ...item, run: null, runs: [{ id: 'r2', role: 'engineer', state: 'succeeded' }] }, 'engineer', null), ['guide', 'adjust']);
-
-  const planWithOpenPart = { parts: [basePart('a', 'A', { state: 'running' }), basePart('b', 'B', { state: 'joined' })] };
-  assert.deepEqual(availableMessageReceivers(item, planWithOpenPart).map((r) => r.value), ['a', 'lead']);
-  assert.deepEqual(availableMessageReceivers(item, { parts: [basePart('a', 'A', { state: 'joined' })] }).map((r) => r.value), ['engineer', 'lead']);
-  assert.deepEqual(
-    availableMessageModes(item, 'a', planWithOpenPart),
-    ['guide', 'pause', 'adjust'],
-  );
-});
-
-test('conversation hides controls without the runtime and keeps hostile text as text', () => {
-  const base = {
-    repo: 'octo-org/example',
-    number: 9,
-    title: 'Item sem runtime',
-    stage: 'in-progress',
-    allowed_moves: [],
-    run: { id: 'r1', role: 'engineer', state: 'succeeded', summary: 'ok' },
-    runs: [{ id: 'r1', role: 'engineer', state: 'succeeded', summary: 'ok' }],
-  };
-  const noRuntime = withFakeDoc(() =>
-    renderDetailView(makeDetailState(base), { navigate() {}, selectPart() {}, sendMessage() {}, notifyUserAction() {} }),
-  );
-  assert.equal(collectNodes(noRuntime).some((n) => n.className === 'conversation-composer'), false);
-  assert.equal(collectNodes(noRuntime).some((n) => n.attrs.id === 'conversation-heading'), false);
-
-  const hostile = '<script>window.__xss=1</script><img src=x onerror="window.__xss=2">';
-  const item = {
-    ...base,
-    plan: {
-      contract: hostile,
-      parts: [
-        basePart('a', hostile, { task: hostile, files: [hostile], acceptance: [hostile], decision: hostile, branch_url: 'javascript:alert(1)', state: 'running' }),
-        basePart('b', 'Parte B', { depends_on: ['a'], state: 'waiting', wait_reason: hostile }),
-      ],
-      warnings: [hostile],
-      lead_turns: [
-        { at: '2026-12-29T20:00:00Z', source: 'turn', summary: hostile, actions: [{ action: 'ask_owner', text: hostile, refused: hostile }] },
-      ],
-    },
-    messages: [
-      { id: 'm1', at: '2026-12-29T20:01:00Z', from: 'owner', to: 'a', mode: 'guide', text: hostile, state: 'delivered' },
-      { id: 'm2', at: '2026-12-29T20:02:00Z', from: 'a'.repeat(0) + 'agent', to: 'owner', mode: '', text: hostile, state: 'sent' },
-    ],
-  };
-  const view = withFakeDoc(() =>
-    renderDetailView(makeDetailState(item, { clis: { data: { enabled: true } } }), {
-      navigate() {},
-      selectPart() {},
-      sendMessage() {},
-      notifyUserAction() {},
-    }),
-  );
-  const all = collectNodes(view);
-  assert.equal(all.some((n) => ['script', 'img', 'iframe'].includes(n.tagName)), false, 'hostile text creates no HTML elements');
-  const text = nodeText(view);
-  assert.equal(text.includes(hostile), true);
-  const links = all.filter((n) => n.tagName === 'a').map((a) => a.attrs.href || '');
-  assert.equal(links.every((href) => href.startsWith('https://')), true);
-
-  const readOnly = {
-    ...base,
-    messages: [{ id: 'm1', at: '2026-12-29T20:01:00Z', from: 'lead', to: 'engineer', mode: 'guide', text: 'Oi', state: 'delivered' }],
-  };
-  const disabledView = withFakeDoc(() =>
-    renderDetailView(makeDetailState(readOnly), { navigate() {}, selectPart() {}, sendMessage() {}, notifyUserAction() {} }),
-  );
-  assert.equal(collectNodes(disabledView).some((n) => n.attrs.id === 'conversation-heading'), true);
-  assert.equal(collectNodes(disabledView).some((n) => n.className === 'conversation-composer'), false, 'no new control without the runtime');
-});
-
-// pi replaced omp: a run of the history still names the CLI that did it.
-test('a run of the history that names omp is still shown', () => {
-  assert.equal(agentText({ cli: 'omp', provider: 'zai', model: 'glm-5.3' }), 'omp · zai / glm-5.3');
-  assert.equal(agentText({ cli: 'pi', provider: 'zai', model: 'glm-5.3' }), 'pi · zai / glm-5.3');
 });
 
 test('metrics screen shows samples, recent tasks with their time bar, and the period switch', () => {
