@@ -8,7 +8,7 @@
 # points to and regenerates requirements.txt
 # (see docs/en/bright-stack.md).
 # renovate: datasource=git-tags depName=https://github.com/NousResearch/hermes-agent
-ARG HERMES_AGENT_VERSION=v1.1.1
+ARG HERMES_AGENT_VERSION=v1.1.3
 ARG HERMES_AGENT_COMMIT=4f19896848cf7d09d934ec99c12f1c2e6c7de6ec
 
 FROM python:3.14.11-slim-trixie@sha256:6d1ef73b35eb9aa9e2e268517bc82e2e8ec7a74dbac397b46c70b020331084d0 AS builder
