@@ -124,7 +124,8 @@ func (s *Service) returnItem(ctx context.Context, c card, r *record, p *pull) er
 		// Work saved by the paused run is the head of the branch from now on.
 		if r.Head != "" && r.UnpublishedHead != "" && p != nil && p.Head.SHA == r.UnpublishedHead {
 			r.Head, r.UnpublishedHead = r.UnpublishedHead, ""
-			r.ReviewedHead, r.Review, r.PullChecks = "", "", "pending"
+			r.clearReviews()
+			r.PullChecks = "pending"
 		}
 		if err := s.save(); err != nil {
 			return err

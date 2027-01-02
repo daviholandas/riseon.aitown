@@ -161,6 +161,20 @@ func (s *Service) applyLeadAction(ctx context.Context, c card, r *record, a *boa
 		if p.Agent != nil && *p.Agent == agent {
 			return "A parte já é desse agente.", false
 		}
+		var whole []board.PartSpec
+		for _, other := range r.Plan.Parts {
+			if other.finished() {
+				continue
+			}
+			spec := other.PartSpec
+			if other == p {
+				spec.Agent = &agent
+			}
+			whole = append(whole, spec)
+		}
+		if problems := s.checkReviewersLocked(r, s.plannedAuthorsLocked(r, whole), r.isSensitive()); len(problems) > 0 {
+			return problems[0].Problem, false
+		}
 		p.prefer(agent, s.chainFor(r, "engineer"))
 		p.Work.AgentQueue = nil
 		p.Decision = "Agente trocado pelo Lead."
@@ -246,6 +260,17 @@ func (s *Service) addParts(r *record, replaced *planPart, specs []board.PartSpec
 	}
 	if problems := checkBudgets(budgets, s.cfg.TaskTokenLimit-r.taskTokens(s.cfg.RunTokenReserve)); len(problems) > 0 {
 		return "As partes novas não cabem nos tokens que restam à tarefa."
+	}
+	var active []board.PartSpec
+	for _, p := range r.Plan.Parts {
+		if p == replaced || p.finished() {
+			continue
+		}
+		active = append(active, p.PartSpec)
+	}
+	active = append(active, whole[len(whole)-len(specs):]...)
+	if problems := s.checkReviewersLocked(r, s.plannedAuthorsLocked(r, active), r.isSensitive()); len(problems) > 0 {
+		return problems[0].Problem
 	}
 	checked := whole[len(whole)-len(specs):]
 	for _, p := range r.Plan.Parts {

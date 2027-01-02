@@ -125,8 +125,9 @@ func (s *Service) saveFailedWork(ctx context.Context, c card, r *record, ck chec
 			return false, err
 		}
 	}
-	if p != nil && (r.ReviewedHead != "" || r.Review != "" || r.PullChecks != "pending") {
-		r.ReviewedHead, r.Review, r.PullChecks = "", "", "pending"
+	if p != nil && (r.hasReviewState() || r.PullChecks != "pending") {
+		r.clearReviews()
+		r.PullChecks = "pending"
 		if err := s.save(); err != nil {
 			return false, err
 		}

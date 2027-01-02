@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 )
 
 // The CLIs a role can use. Hermes is the old runner; the others are runs of the agent runtime
@@ -18,7 +20,58 @@ const (
 
 	roleHousekeeper = "housekeeper"
 	maxAgentEntries = 4
+	maxTeamEntries  = 8
+	maxGoodAt       = 5
+	maxGoodAtLen    = 24
 )
+
+func maxEntriesForRole(role string) int {
+	if role == "engineer" || role == "reviewer" {
+		return maxTeamEntries
+	}
+	return maxAgentEntries
+}
+
+// entryKey uniquely identifies an AgentEntry inside a role, with the model lowercased like ValidateAgentChain.
+func entryKey(e AgentEntry) string {
+	return e.CLI + "|" + e.Provider + "|" + strings.ToLower(e.Model)
+}
+
+// ValidateGoodAt checks the short labels describing what a team member does best.
+func ValidateGoodAt(labels []string) error {
+	if len(labels) > maxGoodAt {
+		return fmt.Errorf("Use no máximo %d especialidades por agente.", maxGoodAt)
+	}
+	seen := map[string]bool{}
+	for _, raw := range labels {
+		s := strings.TrimSpace(raw)
+		if n := utf8.RuneCountInString(s); n < 1 || n > maxGoodAtLen {
+			return fmt.Errorf("Cada especialidade deve ter entre 1 e %d caracteres.", maxGoodAtLen)
+		}
+		for _, r := range s {
+			if !unicode.IsLetter(r) && !unicode.IsDigit(r) && r != ' ' && r != '-' {
+				return errors.New("Use apenas letras, números, espaço e hífen nas especialidades.")
+			}
+		}
+		low := strings.ToLower(s)
+		if seen[low] {
+			return errors.New("Não repita a mesma especialidade no mesmo agente.")
+		}
+		seen[low] = true
+	}
+	return nil
+}
+
+func normalizeGoodAt(labels []string) []string {
+	if len(labels) == 0 {
+		return nil
+	}
+	out := make([]string, len(labels))
+	for i, raw := range labels {
+		out[i] = strings.TrimSpace(raw)
+	}
+	return out
+}
 
 var runtimeCLIs = []string{cliClaude, cliCodex, cliPi, cliAGY}
 
@@ -176,8 +229,9 @@ func ValidateAgentChain(role string, entries []AgentEntry) error {
 	if !slices.Contains(agentRoles, role) {
 		return errors.New("Papel inválido.")
 	}
-	if len(entries) < 1 || len(entries) > maxAgentEntries {
-		return fmt.Errorf("Escolha entre 1 e %d opções.", maxAgentEntries)
+	limit := maxEntriesForRole(role)
+	if len(entries) < 1 || len(entries) > limit {
+		return fmt.Errorf("Escolha entre 1 e %d opções.", limit)
 	}
 	seen := map[AgentEntry]bool{}
 	for _, e := range entries {

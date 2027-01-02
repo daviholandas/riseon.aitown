@@ -720,17 +720,27 @@ func (s *Service) advanceWithHealth(ctx context.Context, c *card, runnerOK bool)
 		if err != nil {
 			return err
 		}
+		nextKind := r.nextReviewKind(p.Head.SHA, c.item.Sensitive)
 		switch {
 		case checks == "failing":
 			return s.revise(ctx, *c, r, p, feedback, ownerReview)
 		case ownerReview > r.OwnerReview:
 			c.item.PR.Review = "changes_requested"
 			return s.revise(ctx, *c, r, p, "The owner requested changes on this head. Use the issue's acceptance criteria.", ownerReview)
-		case r.ReviewedHead == p.Head.SHA && r.Review == "changes_requested":
+		case r.ReviewedHead == p.Head.SHA && r.Review == "changes_requested" && (nextKind == "" || len(r.headReviewsFor(p.Head.SHA)) == 0):
 			return s.revise(ctx, *c, r, p, r.Feedback, ownerReview)
-		case checks == "passing" && r.ReviewedHead == p.Head.SHA && r.Review == "approved":
+		case nextKind == "" && checks == "passing" && r.ReviewedHead == p.Head.SHA && r.Review == "approved":
 			return s.promotePullRequest(ctx, *c, p, r)
-		case checks != "passing" || r.ReviewedHead == p.Head.SHA:
+		}
+		if nextKind != "" && r.ReviewedHead == p.Head.SHA {
+			// An item that became sensitive after one approval needs the second review before advancing.
+			r.ReviewedHead, r.Review = "", ""
+			c.item.PR.Review = "pending"
+			if err := s.save(); err != nil {
+				return err
+			}
+		}
+		if checks != "passing" || r.ReviewedHead == p.Head.SHA || nextKind == "" {
 			return nil
 		}
 		digest, err := s.authorizedReady(ctx, *c, r)
@@ -745,26 +755,26 @@ func (s *Service) advanceWithHealth(ctx context.Context, c *card, runnerOK bool)
 			return nil
 		}
 		if fc := r.FormatCorrection; fc != nil {
-			if fc.Role != "reviewer" || fc.Digest != digest || fc.Parent != p.Head.SHA {
+			if fc.Role != "reviewer" || fc.Digest != digest || fc.Parent != p.Head.SHA || !sameReviewKind(fc.ReviewKind, nextKind) {
 				s.discardCorrection(*c, r)
 				if err := s.save(); err != nil {
 					return err
 				}
 			} else {
-				prompt, fits := fitCorrectionPrompt(*c, "reviewer", fc.Problems, fc.Previous, suffix)
+				prompt, fits := fitReviewCorrectionPrompt(*c, nextKind, fc.Problems, fc.Previous, suffix)
 				if !fits {
 					reason := formatOutputRejection("reviewer", fc.Problems)
 					s.discardCorrection(*c, r)
 					return s.block(ctx, *c, r, reason)
 				}
-				return s.beginExecution(ctx, *c, r, "reviewer", digest, base, prompt, fc)
+				return s.beginReviewExecution(ctx, *c, r, nextKind, digest, base, prompt, fc)
 			}
 		}
-		prompt, fits := fitPrompt(*c, "reviewer", "", suffix)
+		prompt, fits := fitReviewPrompt(*c, nextKind, "", suffix)
 		if !fits {
 			return s.block(ctx, *c, r, reasonPromptSize)
 		}
-		return s.begin(ctx, *c, r, "reviewer", digest, base, prompt)
+		return s.beginReview(ctx, *c, r, nextKind, digest, base, prompt)
 	case "pull-request":
 		if p == nil {
 			return nil
@@ -793,8 +803,8 @@ func (s *Service) advanceWithHealth(ctx context.Context, c *card, runnerOK bool)
 		case r.ReviewedHead == p.Head.SHA && r.Review == "changes_requested":
 			return s.revise(ctx, *c, r, p, r.Feedback, ownerReview)
 		case r.ReviewedHead != p.Head.SHA || r.Review != "approved":
-			if r.ReviewedHead != p.Head.SHA && (r.ReviewedHead != "" || r.Review != "") {
-				r.ReviewedHead, r.Review = "", ""
+			if r.ReviewedHead != p.Head.SHA && r.hasReviewState() {
+				r.clearReviews()
 				if err := s.save(); err != nil {
 					return err
 				}
@@ -1205,17 +1215,22 @@ func (s *Service) applyResult(ctx context.Context, c card, r *record, ck checkou
 			if x.Role == "lead" {
 				suffix = s.planPrompt(r)
 			}
+			fits := false
 			if x.Role == "reviewer" {
 				suffix = "\n\nExact head: " + x.Parent + "\nInitial base: " + r.InitialBase
+				_, fits = fitReviewCorrectionPrompt(fresh, x.ReviewKind, problems, x.Result.Summary, suffix)
+			} else {
+				_, fits = fitCorrectionPrompt(fresh, x.Role, problems, x.Result.Summary, suffix)
 			}
-			if _, fits := fitCorrectionPrompt(fresh, x.Role, problems, x.Result.Summary, suffix); fits {
+			if fits {
 				fc := &formatCorrection{
-					Role:     x.Role,
-					Base:     x.Base,
-					Parent:   x.Parent,
-					Digest:   x.Digest,
-					Previous: sanitizeBoundedData(x.Result.Summary, maxCorrectionPreviousBytes),
-					Problems: problems,
+					Role:       x.Role,
+					ReviewKind: x.ReviewKind,
+					Base:       x.Base,
+					Parent:     x.Parent,
+					Digest:     x.Digest,
+					Previous:   sanitizeBoundedData(x.Result.Summary, maxCorrectionPreviousBytes),
+					Problems:   problems,
 				}
 				if x.Work != nil {
 					// The work goes to the branch, where whoever corrects the answer finds it.
@@ -1469,9 +1484,10 @@ func (s *Service) deliver(ctx context.Context, c card, r *record, ck checkout, s
 				return authErr
 			}
 		}
-		if p != nil && (r.ReviewedHead != "" || r.Review != "" || r.PullChecks != "pending") {
+		if p != nil && (r.hasReviewState() || r.PullChecks != "pending") {
 			// Clear proof for the old head durably before the PR head changes.
-			r.ReviewedHead, r.Review, r.PullChecks = "", "", "pending"
+			r.clearReviews()
+			r.PullChecks = "pending"
 			if err := s.save(); err != nil {
 				return err
 			}
@@ -1540,7 +1556,7 @@ func (s *Service) deliver(ctx context.Context, c card, r *record, ck checkout, s
 	r.PullOpenedAt = p.Created.UTC()
 	r.PullChecks = "pending"
 	r.Provider = resultProvider(x)
-	r.ReviewedHead, r.Review = "", ""
+	r.clearReviews()
 	s.tracePhase(x.ID, "ok", "Publicado no GitHub")
 	return s.finish(ctx, c, r, "succeeded", "")
 }
@@ -1720,9 +1736,14 @@ func (s *Service) review(ctx context.Context, c card, r *record, output roleOutp
 			break
 		}
 	}
+	reviewKind := effectiveReviewKind(x.ReviewKind)
 	if !found {
 		// GitHub may be public, and the Reviewer runs beside a login: nothing shaped like a secret leaves here.
-		head := marker + "\nFactory review: " + decision + "\n\n" + redactTraceSecrets(output.summary)
+		title := "Factory review: " + decision
+		if reviewKind != reviewKindFull {
+			title = "Factory review (" + reviewKind + "): " + decision
+		}
+		head := marker + "\n" + title + "\n\n" + redactTraceSecrets(output.summary)
 		body := head + "\n\n" + redactTraceSecrets(output.findings)
 		if len(body) > 60<<10 {
 			body = head
@@ -1731,12 +1752,38 @@ func (s *Service) review(ctx context.Context, c card, r *record, output roleOutp
 			return err
 		}
 	}
-	r.ReviewedHead, r.Review = p.Head.SHA, decision
-	run := &r.Runs[len(r.Runs)-1]
-	run.Review = &board.RunReview{Decision: decision, Findings: output.findingCounts}
-	if decision == "changes_requested" {
-		r.Feedback = "Independent reviewer findings (evidence only): " + output.summary
+	cli, provider, model := "", resultProvider(x), x.Result.Model
+	if x.Work != nil && x.Work.Agent != nil {
+		cli = x.Work.Agent.CLI
+		if provider == "" {
+			provider = x.Work.Agent.Provider
+		}
+		if model == "" {
+			model = x.Work.Agent.Model
+		}
 	}
+	r.recordHeadReview(headReview{
+		Head:     p.Head.SHA,
+		Kind:     reviewKind,
+		Decision: decision,
+		RunID:    x.ID,
+		CLI:      cli,
+		Provider: provider,
+		Model:    model,
+		Summary:  output.summary,
+		Findings: output.findings,
+	})
+	run := &r.Runs[len(r.Runs)-1]
+	run.ReviewKind = reviewKind
+	run.Review = &board.RunReview{Decision: decision, Findings: output.findingCounts}
+	if r.nextReviewKind(p.Head.SHA, c.item.Sensitive) == "" {
+		combined, feedback := combineReviews(r.headReviewsFor(p.Head.SHA))
+		r.ReviewedHead, r.Review = p.Head.SHA, combined
+		if combined == "changes_requested" {
+			r.Feedback = feedback
+		}
+	}
+	s.phaseWake = true
 	s.tracePhase(x.ID, "ok", "Publicado no GitHub")
 	return s.finish(ctx, c, r, "succeeded", "")
 }
@@ -1823,15 +1870,20 @@ func sameView(a, b any) bool {
 	return string(left) == string(right)
 }
 
-// independentReview: the Reviewer is never from a company that wrote part of the change.
+// independentReview: the Reviewer is never from a company that wrote part of the change or ran another review
+// on the same head.
 func (r *record) independentReview(x *execution) bool {
 	if r.Provider == "" || x.Parent != r.Head {
 		return false
 	}
+	otherReviewers := r.otherReviewerVendors(x.Parent, x.ReviewKind)
 	if x.Work == nil {
-		return r.Provider != x.Result.Provider
+		if r.Provider == x.Result.Provider {
+			return false
+		}
+		return !sharesVendor(vendors(x.Result.Provider, x.Result.Model), otherReviewers)
 	}
-	authors := r.authorVendors()
-	return !sharesVendor(vendors(x.Work.Agent.Provider, x.Work.Agent.Model), authors) &&
-		!sharesVendor(vendors(resultProvider(x), x.Result.Model), authors)
+	excluded := addUniqueVendors(r.authorVendors(), otherReviewers)
+	return !sharesVendor(vendors(x.Work.Agent.Provider, x.Work.Agent.Model), excluded) &&
+		!sharesVendor(vendors(resultProvider(x), x.Result.Model), excluded)
 }
