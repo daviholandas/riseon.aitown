@@ -251,8 +251,46 @@ export interface ClisData {
 
 export interface Project {
   repo: string;
-  paused?: boolean;
+  paused?: boolean; active_runs?: number; open?: number; in_progress?: number;
+  default_branch?: string; source?: string; paused_at?: string | null; deploy_configured?: boolean;
 }
+
+export interface AvailableRepository { repo: string; description?: string; default_branch?: string; private?: boolean; connected?: boolean; paused?: boolean; archived?: boolean; disabled?: boolean }
+export interface ReadinessCheck { id: string; label: string; status: string; blocking: boolean; detail?: string; action?: string; items?: string[] }
+export interface ReadinessReport { repo: string; ready: boolean; checks?: ReadinessCheck[]; default_branch?: string; kind?: string; delivery?: string }
+export interface PrepareCommands { restore: string; build: string; lint: string; test: string; integration: string; bundle?: string }
+export interface PrepareImage { name: string; dockerfile: string; context: string }
+export interface PrepareChoices {
+  kind: string; delivery: string; commands: PrepareCommands; images?: PrepareImage[]; sensitive_paths: string[];
+  codeowner: string; factory_ci_repo: string; factory_ci_sha: string; conflict_resolutions?: Record<string, string>;
+}
+export interface PrepareToolchainMatch { name: string; requested_version: string; resolved_version?: string; available: boolean; note?: string; suggested_override?: string }
+export interface PrepareDiagnosis {
+  summary: string; supported: boolean; unsupported_reason?: string; kind: string; delivery: string;
+  languages: string[]; tools: { name: string; version: string; source: string }[]; commands: PrepareCommands;
+  tests_need_docker: boolean; dockerfiles: PrepareImage[]; sensitive_paths: { path: string; reason: string }[];
+  risks: string[]; missing: string[];
+}
+export interface PreparePreview {
+  base_branch: string; base_sha: string; diff_hash: string; generated_at: string;
+  files: { path: string; action: string; needs_choice: boolean; allowed_resolutions?: string[]; selected_resolution?: string; conflict_reason?: string; diff: string }[];
+  has_conflicts: boolean; self_check_ok: boolean; self_check_errors?: string[]; warnings?: string[]; command_notice: string;
+}
+export interface Preparation {
+  id: string; repo: string; state: string; created_at: string; updated_at: string; default_branch: string;
+  diagnosis?: PrepareDiagnosis; choices?: PrepareChoices; preview?: PreparePreview;
+  toolchain_matches?: PrepareToolchainMatch[]; missing_toolchains?: PrepareToolchainMatch[];
+  pr?: { number: number; url: string; branch: string; base: string; state: string; base_sha: string; commit_sha: string; opened_at: string; merged_at?: string; merge_sha?: string };
+  readiness?: ReadinessReport; error?: string; error_kind?: string; error_actions?: string[]; install_url?: string;
+  failed_state?: string; branch_rules_steps?: string[]; factory_ci_repo?: string; factory_ci_sha?: string; owner_handle?: string; active_phase?: string;
+}
+export interface PreparationsData {
+  preparations: Preparation[]; open_count: number; open_limit: number; factory_ci_repo?: string; factory_ci_sha?: string;
+  toolchains: { name: string; versions: string[] }[];
+}
+export interface ProjectOptions { repo: string; deploy_repo?: string; deploy_actor?: string; production_url?: string; check_app?: string; checks?: string[] }
+export interface ProjectData { projects?: Project[]; installation_url?: string }
+export interface AvailableProjectsData { repositories?: AvailableRepository[]; installation_url?: string; warning?: string; owner?: string }
 
 export interface WorkStatus {
   state: 'running' | 'waiting' | 'blocked' | 'closed' | 'idle';
@@ -276,7 +314,9 @@ export const state: {
   route: { view: View; repo: string | null; number: number | null; section?: TaskSection | null };
   sseStatus: SseStatus;
   board: { data: BoardData | null; loading: boolean; error: string | null };
-  projects: { data: { projects?: Project[] } | null };
+  projects: { data: ProjectData | null; loading: boolean; error: string | null };
+  availableProjects: { data: AvailableProjectsData | null; loading: boolean; error: string | null; refreshing: boolean };
+  preparations: { data: PreparationsData | null; loading: boolean; error: string | null };
   /** Percentage of tasks merged without a correction of the owner. null without data. */
   autonomy: number | null;
   detail: { data: TaskDetail | null; loading: boolean; error: string | null; key: string | null };
@@ -322,6 +362,23 @@ export interface Filters {
 }
 
 export const actions: {
+  loadProjects(silent?: boolean): Promise<void>;
+  loadAvailableProjects(silent?: boolean): Promise<void>;
+  refreshAvailableProjects(): Promise<void>;
+  loadPreparations(silent?: boolean): Promise<void>;
+  startPreparation(repo: string): Promise<Preparation>;
+  retryPreparation(repo: string): Promise<Preparation>;
+  previewPreparation(repo: string, choices: PrepareChoices): Promise<Preparation>;
+  openPreparationPR(repo: string, diffHash: string): Promise<Preparation>;
+  refreshPreparation(repo: string): Promise<Preparation>;
+  connectPreparedProject(repo: string, payload: ProjectOptions): Promise<Preparation>;
+  cancelPreparation(repo: string): Promise<Preparation>;
+  checkProject(repo: string, checks?: string[]): Promise<ReadinessReport>;
+  createProjectLabels(repo: string, labels: string[]): Promise<{ readiness?: ReadinessReport; created?: string[]; failed?: string[] }>;
+  connectProject(payload: ProjectOptions): Promise<unknown>;
+  pauseProject(repo: string, activeRunAction: 'finish' | 'stop'): Promise<unknown>;
+  resumeProject(repo: string): Promise<unknown>;
+  disconnectProject(repo: string): Promise<unknown>;
   navigate(view: View): void;
   openFactory(): void;
   openCreateModal(): void;
@@ -377,6 +434,7 @@ export const api: { login(password: string): Promise<unknown> };
 
 export class ApiError extends Error {
   status: number;
+  data?: { readiness?: ReadinessReport; [key: string]: unknown } | null;
 }
 
 export const iconPaths: Record<string, string[]>;

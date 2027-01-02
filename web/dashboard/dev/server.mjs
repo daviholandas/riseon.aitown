@@ -159,6 +159,14 @@ export function createMockServer({ scenario = 'default', autoAuth = false } = {}
       return;
     }
 
+    if (req.method === 'POST' && pathname === '/__dev/projects-control') {
+      const body = await readJsonBody(req);
+      if (body.project) db.projects.push(body.project);
+      if (body.repository) (db.availableRepos ??= []).push(body.repository);
+      sendJson(res, 200, { ok: true });
+      return;
+    }
+
     // Dev-only scenario switcher
     if (req.method === 'POST' && pathname === '/__dev/scenario') {
       try {
