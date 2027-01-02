@@ -30,3 +30,18 @@
 @media (max-width: 480px) { .projects-picker-tools { flex-wrap: wrap; } .projects-picker-tools .af-input { flex-basis: 100%; } .readiness-row-head { flex-wrap: wrap; } }
 
 .projects-picker .af-btn { min-height: 44px; }
+.preparation-card { min-width: 0; }
+.prepare-stepper { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 5px; margin: 10px 0 12px; }
+.prepare-step { min-width: 0; min-height: 25px; position: relative; display: block; padding: 6px 3px; border-radius: 7px; text-align: center; white-space: nowrap; letter-spacing: -0.04em; font: inherit; font-size: 9px; font-weight: 700; border: 1px solid var(--af-border-strong); background: var(--af-input-bg); color: var(--af-ink-secondary); cursor: pointer; }
+.prepare-step-done { border-color: var(--af-acid-line); color: var(--af-acid-text); background: var(--af-acid-tint); }
+.prepare-step-current { border-color: var(--af-plasma); color: var(--af-plasma-ink); background: var(--af-plasma-tint); }
+.prepare-step::after { content: ''; position: absolute; inset: -9px 0; }
+.prepare-step:disabled { cursor: default; }
+.prepare-next { width: 100%; min-height: 28px; }
+.prepare-next::after { content: ''; position: absolute; inset: -8px 0; }
+.prepare-body { display: grid; gap: 10px; margin-top: 14px; min-width: 0; }
+.prepare-body h3, .prepare-body p { margin: 0; }
+.prepare-body label { display: grid; gap: 4px; min-width: 0; }
+.prepare-summary, .prepare-file, .prepare-check { display: block; min-width: 0; overflow-wrap: anywhere; }
+.prepare-diff { max-width: 100%; overflow: auto; white-space: pre; background: var(--af-input-bg); padding: 10px; }
+@media (min-width: 768px) { .prepare-fields { grid-template-columns: repeat(2, minmax(0, 1fr)); } }

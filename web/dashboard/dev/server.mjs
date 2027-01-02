@@ -278,6 +278,7 @@ export function createMockServer({ scenario = 'default', autoAuth = false } = {}
                 'Exija pull request e os checks verify / verify e security / security.',
               ];
             }
+            if (body.hostile && p.diagnosis) p.diagnosis.summary = '<script>window.__hostile = true</script>';
             p.updated_at = new Date().toISOString();
           }
         }
