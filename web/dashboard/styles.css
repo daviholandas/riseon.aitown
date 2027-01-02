@@ -1,90 +1,45 @@
 /* AI Town Factory Dashboard — Strict CSP (zero inline styles), AA contrast, dark & light themes. */
 
-:root,
-[data-theme="dark"] {
-  color-scheme: dark;
-  --bg: #080d16;
-  --bg-glow: radial-gradient(ellipse 80% 45% at 50% -10%, rgba(56, 189, 248, 0.14), transparent 70%);
-  --surface: #101827;
-  --surface-2: #162235;
-  --surface-hover: #1b2a42;
-  --border: #223149;
-  --border-strong: #354c70;
-  --fg: #f1f5f9;
-  --muted: #9eb0c7;
+/* The names that the DOM views use, mapped to the tokens of src/styles/tokens.css. */
+:root {
+  --bg: var(--af-bg-void);
+  --surface: var(--af-bg-surface);
+  --surface-2: var(--af-bg-elevated);
+  --surface-hover: var(--af-bg-hover);
+  --border: var(--af-border-subtle);
+  --border-strong: var(--af-border-strong);
+  --fg: var(--af-ink-primary);
+  --muted: var(--af-ink-secondary);
 
-  --accent: #38bdf8;
-  --accent-bg: #0d253d;
-  --accent-border: #1e5b8c;
-  --btn-primary-bg: #38bdf8;
-  --btn-primary-fg: #051320;
-  --btn-primary-hover: #7dd3fc;
+  --accent: var(--af-plasma-ink);
+  --accent-bg: var(--af-plasma-tint);
+  --accent-border: var(--af-plasma-line);
+  --btn-primary-bg: var(--af-forge);
+  --btn-primary-fg: var(--af-on-forge);
+  --btn-primary-hover: var(--af-forge-hover);
 
-  --good: #10b981;
-  --good-fg: #6ee7b7;
-  --good-bg: #0a261e;
-  --good-border: #14533e;
+  --good: var(--af-acid);
+  --good-fg: var(--af-acid-ink);
+  --good-bg: var(--af-acid-tint);
+  --good-border: var(--af-acid-line);
 
-  --warn: #f59e0b;
-  --warn-fg: #fcd34d;
-  --warn-bg: #291f09;
-  --warn-border: #664a0e;
+  --warn: var(--af-warn);
+  --warn-fg: var(--af-warn-ink);
+  --warn-bg: var(--af-warn-tint);
+  --warn-border: var(--af-warn-line);
 
-  --crit: #ef4444;
-  --crit-fg: #fca5a5;
-  --crit-bg: #2c1015;
-  --crit-border: #7f1d1d;
+  --crit: var(--af-crit);
+  --crit-fg: var(--af-crit-ink);
+  --crit-bg: var(--af-crit-tint);
+  --crit-border: var(--af-crit-line);
 
-  --sensitive-fg: #e9d5ff;
-  --sensitive-bg: #26143b;
-  --sensitive-border: #6b21a8;
+  --sensitive-fg: var(--af-sec-ink);
+  --sensitive-bg: var(--af-sec-tint);
+  --sensitive-border: var(--af-sec-line);
 
-  --ring: #7dd3fc;
-  --shadow: 0 10px 28px rgba(0, 0, 0, 0.35);
-  --shadow-sm: 0 2px 8px rgba(0, 0, 0, 0.24);
-}
-
-[data-theme="light"] {
-  color-scheme: light;
-  --bg: #f4f7fb;
-  --bg-glow: radial-gradient(ellipse 80% 45% at 50% -10%, rgba(2, 132, 199, 0.09), transparent 70%);
-  --surface: #ffffff;
-  --surface-2: #eef3f9;
-  --surface-hover: #e5edf7;
-  --border: #d5dfec;
-  --border-strong: #9fb3cc;
-  --fg: #0f172a;
-  --muted: #475569;
-
-  --accent: #0369a1;
-  --accent-bg: #e0f2fe;
-  --accent-border: #7dd3fc;
-  --btn-primary-bg: #0369a1;
-  --btn-primary-fg: #ffffff;
-  --btn-primary-hover: #075985;
-
-  --good: #059669;
-  --good-fg: #065f46;
-  --good-bg: #e6f7f0;
-  --good-border: #6ee7b7;
-
-  --warn: #d97706;
-  --warn-fg: #92400e;
-  --warn-bg: #fef3c7;
-  --warn-border: #fcd34d;
-
-  --crit: #dc2626;
-  --crit-fg: #991b1b;
-  --crit-bg: #fee2e2;
-  --crit-border: #fca5a5;
-
-  --sensitive-fg: #6b21a8;
-  --sensitive-bg: #f3e8ff;
-  --sensitive-border: #d8b4fe;
-
-  --ring: #0369a1;
-  --shadow: 0 10px 28px rgba(15, 23, 42, 0.08);
-  --shadow-sm: 0 1px 4px rgba(15, 23, 42, 0.06);
+  --ring: var(--af-plasma-ink);
+  --shadow: var(--af-shadow);
+  --shadow-sm: var(--af-shadow-sm);
 }
 
 *,
@@ -99,10 +54,15 @@ body {
   padding: 0;
   min-height: 100%;
   background-color: var(--bg);
-  background-image: var(--bg-glow);
+  background-image:
+    radial-gradient(ellipse 85% 32% at 20% 0%, var(--af-glow-forge), transparent 65%),
+    radial-gradient(ellipse 75% 28% at 85% 0%, var(--af-glow-plasma), transparent 60%),
+    linear-gradient(var(--af-grid) 1px, transparent 1px),
+    linear-gradient(90deg, var(--af-grid) 1px, transparent 1px);
+  background-size: 100% 100%, 100% 100%, 24px 24px, 24px 24px;
   background-attachment: fixed;
   color: var(--fg);
-  font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  font-family: var(--af-font-body);
   font-size: 15px;
   line-height: 1.48;
   -webkit-font-smoothing: antialiased;
@@ -110,6 +70,11 @@ body {
 
 h1, h2, h3, h4, h5, p {
   margin: 0;
+}
+
+h1, h2, h3, h4, h5 {
+  font-family: var(--af-font-display);
+  letter-spacing: -0.025em;
 }
 
 a {
@@ -184,63 +149,6 @@ textarea {
   min-width: 0;
 }
 
-.topbar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  flex-wrap: wrap;
-}
-
-.brand {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-}
-
-.brand-mark {
-  width: 36px;
-  height: 36px;
-  border-radius: 11px;
-  background: var(--accent-bg);
-  border: 1px solid var(--accent-border);
-  color: var(--accent);
-  display: grid;
-  place-items: center;
-  flex: none;
-}
-
-.brand-title {
-  font-size: 17px;
-  font-weight: 700;
-  letter-spacing: -0.01em;
-}
-
-.brand-sub {
-  font-size: 12px;
-  color: var(--muted);
-}
-
-.topbar-actions {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
-}
-
-.sse-pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  font-size: 12.5px;
-  font-weight: 500;
-  color: var(--muted);
-  background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: 999px;
-  padding: 5px 11px;
-}
-
 .status-dot {
   width: 8px;
   height: 8px;
@@ -253,61 +161,6 @@ textarea {
 .status-dot-idle { background: var(--muted); }
 .status-dot-warn { background: var(--warn); }
 .status-dot-crit { background: var(--crit); }
-
-/* Primary Navigation */
-.primary-nav {
-  display: grid;
-  grid-template-columns: repeat(6, minmax(0, 1fr));
-  gap: 6px;
-  background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: 14px;
-  padding: 5px;
-}
-
-.nav-btn {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 8px;
-  border: 0;
-  background: transparent;
-  color: var(--muted);
-  padding: 10px 8px;
-  border-radius: 10px;
-  cursor: pointer;
-  font-size: 14px;
-  font-weight: 500;
-  min-height: 44px;
-  transition: background-color 0.15s ease, color 0.15s ease;
-}
-
-.nav-btn:hover {
-  background: var(--surface-2);
-  color: var(--fg);
-}
-
-.nav-btn[aria-current="page"] {
-  background: var(--accent-bg);
-  color: var(--accent);
-  font-weight: 600;
-  box-shadow: inset 0 0 0 1px var(--accent-border);
-}
-
-.nav-count {
-  font-size: 11.5px;
-  font-weight: 700;
-  padding: 1px 7px;
-  border-radius: 999px;
-  background: var(--surface-2);
-  color: var(--fg);
-  font-variant-numeric: tabular-nums;
-}
-
-.nav-btn[aria-current="page"] .nav-count {
-  background: var(--accent);
-  color: var(--btn-primary-fg);
-}
 
 /* Buttons */
 .btn {
@@ -962,7 +815,7 @@ textarea {
 }
 
 .problem-field-name {
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-family: var(--af-font-mono);
   font-size: 12.5px;
   padding: 1px 5px;
   border-radius: 5px;
@@ -1522,7 +1375,7 @@ textarea {
   background: var(--surface-2);
   border: 1px solid var(--border);
   overflow-x: auto;
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-family: var(--af-font-mono);
   font-size: 13px;
 }
 .md-code {
@@ -1530,7 +1383,7 @@ textarea {
   border-radius: 6px;
   background: var(--surface-2);
   border: 1px solid var(--border);
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-family: var(--af-font-mono);
   font-size: 13px;
 }
 .md-blocked-link {
@@ -2000,7 +1853,7 @@ textarea {
 }
 
 .step-cmd-preview {
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-family: var(--af-font-mono);
   font-size: 12.5px;
   flex: 1 1 auto;
   min-width: 0;
@@ -2048,7 +1901,7 @@ textarea {
   background: var(--bg);
   border: 1px solid var(--border);
   color: var(--fg);
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-family: var(--af-font-mono);
   font-size: 12.5px;
   line-height: 1.48;
   white-space: pre-wrap;
@@ -2273,33 +2126,6 @@ details.table-details summary {
   cursor: pointer;
   color: var(--muted);
   font-weight: 600;
-}
-
-/* Login Screen */
-.login-wrap {
-  min-height: calc(100vh - 80px);
-  display: grid;
-  place-items: center;
-  padding: 16px;
-}
-
-.login-card {
-  width: 100%;
-  max-width: 410px;
-  background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: 20px;
-  padding: 28px 24px;
-  box-shadow: var(--shadow);
-  display: grid;
-  gap: 18px;
-}
-
-.login-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
 }
 
 .form-field {
@@ -2550,22 +2376,6 @@ dialog.modal-dialog::backdrop {
     font-size: 13px;
   }
 
-  .primary-nav {
-    gap: 4px;
-    padding: 4px;
-  }
-
-  .nav-btn {
-    flex-direction: column;
-    gap: 3px;
-    font-size: 11.5px;
-    padding: 8px 4px;
-  }
-
-  .nav-count {
-    display: none;
-  }
-
   .hero {
     padding: 16px;
     gap: 12px;
@@ -2779,7 +2589,7 @@ dialog.modal-dialog::backdrop {
 }
 
 .model-id-code {
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-family: var(--af-font-mono);
   font-size: 13px;
   word-break: break-all;
 }
@@ -2871,7 +2681,7 @@ dialog.modal-dialog::backdrop {
 
 .model-id-input {
   width: 100%;
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-family: var(--af-font-mono);
   font-size: 13px;
 }
 
@@ -2926,7 +2736,7 @@ dialog.modal-dialog::backdrop {
 }
 
 .model-option-id {
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-family: var(--af-font-mono);
   font-weight: 600;
   word-break: break-all;
 }
@@ -3286,7 +3096,7 @@ dialog.modal-dialog::backdrop {
 .readiness-items {
   margin: 4px 0 0;
   padding-left: 18px;
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-family: var(--af-font-mono);
   font-size: 12px;
   overflow-wrap: anywhere;
 }
@@ -3325,7 +3135,7 @@ dialog.modal-dialog::backdrop {
   overflow-y: auto;
   margin: 8px 0 0;
   padding-left: 20px;
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-family: var(--af-font-mono);
   font-size: 12.5px;
 }
 
@@ -3459,7 +3269,7 @@ dialog.modal-dialog::backdrop {
 }
 
 .prepare-textarea {
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-family: var(--af-font-mono);
   font-size: 12.5px;
   resize: vertical;
 }
@@ -3513,7 +3323,7 @@ dialog.modal-dialog::backdrop {
   border-radius: 6px;
   background: var(--bg);
   border: 1px solid var(--border);
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-family: var(--af-font-mono);
   font-size: 12px;
   line-height: 1.45;
   overflow-x: auto;

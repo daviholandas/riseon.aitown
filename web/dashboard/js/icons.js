@@ -2,7 +2,7 @@
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 
-const PATHS = {
+export const PATHS = {
   ok: ['M5 12.5l4.5 4.5L19 7.5'],
   no: ['M6.5 6.5l11 11', 'M17.5 6.5l-11 11'],
   alert: ['M12 5v8', 'M12 17.5v.5', 'M10.3 3.6L2.4 17.3A2 2 0 0 0 4.1 20h15.8a2 2 0 0 0 1.7-2.7L13.7 3.6a2 2 0 0 0-3.4 0z'],

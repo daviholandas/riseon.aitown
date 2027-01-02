@@ -10,25 +10,15 @@ import { fileURLToPath } from 'node:url';
 import { createScenarioState } from './fixtures.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const WEB_ROOT = path.resolve(__dirname, '..');
+// The build (`npm run build`), as the production image serves it.
+const WEB_ROOT = path.resolve(__dirname, '..', 'dist');
 
 export const DEV_PASSWORD = process.env.FACTORY_DEV_PASSWORD || 'factory-dev';
 const SESSION_TOKEN = 'dev-factory-session-token';
 const contentVersion = (item) => createHash('sha256').update(`${item.title}\0${item.body_markdown || ''}`).digest('hex');
 
-const STRICT_CSP = [
-  "default-src 'none'",
-  "script-src 'self'",
-  "style-src 'self'",
-  "style-src-attr 'none'",
-  "img-src 'self' data:",
-  "connect-src 'self'",
-  "font-src 'self'",
-  "base-uri 'none'",
-  "form-action 'self'",
-  "frame-ancestors 'none'",
-  "object-src 'none'",
-].join('; ');
+// The same policy as internal/dispatch/http.go (dev/test-shell-browser.mjs compares them).
+export const CSP = "default-src 'self'; object-src 'none'; frame-ancestors 'none'; form-action 'self'; base-uri 'none'";
 
 const MIME_TYPES = {
   '.html': 'text/html; charset=utf-8',
@@ -38,6 +28,8 @@ const MIME_TYPES = {
   '.svg': 'image/svg+xml',
   '.json': 'application/json; charset=utf-8',
   '.png': 'image/png',
+  '.woff2': 'font/woff2',
+  '.webmanifest': 'application/manifest+json',
 };
 
 const NEXT_ALLOWED = {
@@ -1543,7 +1535,7 @@ export function createMockServer({ scenario = 'default', autoAuth = false } = {}
       return;
     }
 
-    // Static files from web/dashboard/ (never serve dev/ over HTTP)
+    // Static files of the build (never dev/ or the sources)
     if (req.method !== 'GET' && req.method !== 'HEAD') {
       res.writeHead(405);
       res.end();
@@ -1551,14 +1543,8 @@ export function createMockServer({ scenario = 'default', autoAuth = false } = {}
     }
 
     const relPath = pathname === '/' ? '/index.html' : pathname;
-    if (relPath.startsWith('/dev/') || relPath === '/dev') {
-      res.writeHead(404);
-      res.end('Not found');
-      return;
-    }
-
     const resolved = path.resolve(WEB_ROOT, `.${relPath}`);
-    if (!resolved.startsWith(WEB_ROOT) || !fs.existsSync(resolved) || fs.statSync(resolved).isDirectory()) {
+    if (!resolved.startsWith(WEB_ROOT + path.sep) || !fs.existsSync(resolved) || fs.statSync(resolved).isDirectory()) {
       res.writeHead(404);
       res.end('Not found');
       return;
@@ -1568,7 +1554,7 @@ export function createMockServer({ scenario = 'default', autoAuth = false } = {}
     const mime = MIME_TYPES[ext] || 'application/octet-stream';
     res.writeHead(200, {
       'Content-Type': mime,
-      'Content-Security-Policy': STRICT_CSP,
+      'Content-Security-Policy': CSP,
       'X-Content-Type-Options': 'nosniff',
       'Referrer-Policy': 'no-referrer',
       'Cache-Control': 'no-store',

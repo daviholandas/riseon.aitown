@@ -1,0 +1,31 @@
+import { flushSync } from 'react-dom';
+import { createRoot } from 'react-dom/client';
+import { attachView, boot, state } from '../js/app/shell.js';
+import { App } from './App';
+import './styles/fonts.css';
+import './styles/tokens.css';
+import '../styles.css';
+import './styles/shell.css';
+import './styles/login.css';
+
+const container = document.getElementById('app')!;
+const react = createRoot(container);
+let version = 0;
+
+// The app decides when to draw (one frame per change, never under a drag or an open select), so React only
+// renders when asked and does it at once.
+attachView({
+  root: container,
+  commit: () => flushSync(() => react.render(<App version={++version} />)),
+});
+
+// The skip link must not change the hash: the hash is the route.
+document.querySelector('.skip-link')?.addEventListener('click', (event) => {
+  event.preventDefault();
+  document.getElementById('main-content')?.focus();
+});
+
+// The browser tests read the state to prove that a lost session clears it.
+Object.defineProperty(window, '__factoryState', { get: () => state });
+
+void boot();

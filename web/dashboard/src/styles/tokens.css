@@ -1,0 +1,112 @@
+/* Acid Foundry tokens (web/design/DESIGN.md). Dark is the default; light only overrides values. */
+
+:root {
+  color-scheme: dark;
+
+  --af-bg-void: #07090e;
+  --af-bg-surface: #0e121b;
+  --af-bg-elevated: #151b28;
+  --af-bg-hover: #1c2436;
+  --af-border-subtle: #20293d;
+  --af-border-strong: #334361;
+
+  --af-ink-primary: #f3f6fc;
+  --af-ink-secondary: #98a7c2;
+  --af-ink-muted: #7d8cab;
+
+  --af-forge: #ff6b00;
+  --af-forge-hover: #ff852e;
+  --af-on-forge: #07090e;
+  --af-forge-ink: #ff9c54;
+  --af-forge-tint: #261408;
+  --af-forge-line: rgba(255, 107, 0, 0.45);
+
+  --af-plasma: #00e5ff;
+  --af-plasma-ink: #00e5ff;
+  --af-plasma-tint: #06222b;
+  --af-plasma-line: rgba(0, 229, 255, 0.4);
+
+  --af-acid: #14f195;
+  --af-acid-ink: #6ff7be;
+  --af-acid-tint: #072419;
+  --af-acid-line: rgba(20, 241, 149, 0.4);
+
+  --af-warn: #ffb800;
+  --af-warn-ink: #ffd15c;
+  --af-warn-tint: #291f06;
+  --af-warn-line: rgba(255, 184, 0, 0.42);
+
+  --af-crit: #ff2a5f;
+  --af-crit-ink: #ff8fab;
+  --af-crit-tint: #2b0a14;
+  --af-crit-line: rgba(255, 42, 95, 0.5);
+
+  --af-sec: #a855f7;
+  --af-sec-ink: #d59cff;
+  --af-sec-tint: #1f1033;
+  --af-sec-line: rgba(168, 85, 247, 0.5);
+
+  --af-grid: rgba(0, 229, 255, 0.035);
+  --af-glow-forge: rgba(255, 107, 0, 0.1);
+  --af-glow-plasma: rgba(0, 229, 255, 0.08);
+  --af-chrome: rgba(11, 14, 22, 0.94);
+  --af-shadow: 0 10px 28px rgba(0, 0, 0, 0.35);
+  --af-shadow-sm: 0 2px 8px rgba(0, 0, 0, 0.24);
+
+  --af-font-display: 'Space Grotesk', system-ui, sans-serif;
+  --af-font-body: 'Plus Jakarta Sans', system-ui, sans-serif;
+  --af-font-mono: 'JetBrains Mono', ui-monospace, monospace;
+}
+
+[data-theme="light"] {
+  color-scheme: light;
+
+  --af-bg-void: #eff3f8;
+  --af-bg-surface: #ffffff;
+  --af-bg-elevated: #e7eef7;
+  --af-bg-hover: #dde7f4;
+  --af-border-subtle: #ccd7e6;
+  --af-border-strong: #9fb2cc;
+
+  --af-ink-primary: #0c1220;
+  --af-ink-secondary: #445570;
+  --af-ink-muted: #566680;
+
+  --af-forge: #e05600;
+  --af-forge-hover: #ff6b00;
+  --af-forge-ink: #a33d00;
+  --af-forge-tint: #fdeee3;
+  --af-forge-line: rgba(224, 86, 0, 0.45);
+
+  --af-plasma: #0088a8;
+  --af-plasma-ink: #006178;
+  --af-plasma-tint: #def2f7;
+  --af-plasma-line: rgba(0, 136, 168, 0.45);
+
+  --af-acid: #059669;
+  --af-acid-ink: #065f46;
+  --af-acid-tint: #e3f5ee;
+  --af-acid-line: rgba(5, 150, 105, 0.45);
+
+  --af-warn: #c47f00;
+  --af-warn-ink: #854300;
+  --af-warn-tint: #fbf0d9;
+  --af-warn-line: rgba(196, 127, 0, 0.5);
+
+  --af-crit: #d91c4e;
+  --af-crit-ink: #a50f39;
+  --af-crit-tint: #fbe4ea;
+  --af-crit-line: rgba(217, 28, 78, 0.45);
+
+  --af-sec: #7e22ce;
+  --af-sec-ink: #6b21a8;
+  --af-sec-tint: #f3e8ff;
+  --af-sec-line: rgba(126, 34, 206, 0.45);
+
+  --af-grid: rgba(12, 18, 32, 0.045);
+  --af-glow-forge: rgba(224, 86, 0, 0.07);
+  --af-glow-plasma: rgba(0, 136, 168, 0.07);
+  --af-chrome: rgba(255, 255, 255, 0.94);
+  --af-shadow: 0 10px 28px rgba(15, 23, 42, 0.08);
+  --af-shadow-sm: 0 1px 4px rgba(15, 23, 42, 0.06);
+}

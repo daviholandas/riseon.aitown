@@ -511,9 +511,9 @@ test('10. Mid-session 401 redirects to Login instead of looping SSE and clears m
   // Must automatically transition to login screen without user clicking anything
   await browser.waitFor(`document.querySelector('#login-password')`, 5000);
 
-  // Verify in-memory state cleared via module import
-  const cleared = await browser.evalJs(`(async () => {
-    const { state } = await import('/js/state.js');
+  // Verify in-memory state cleared. The state is inside the bundle; main.tsx exposes it for this check.
+  const cleared = await browser.evalJs(`(() => {
+    const state = window.__factoryState;
     return {
       board: state.board.data,
       agents: state.agents.data,
