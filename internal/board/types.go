@@ -3,43 +3,98 @@ package board
 import "time"
 
 type Item struct {
-	Repo            string         `json:"repo"`
-	Number          int            `json:"number"`
-	Title           string         `json:"title"`
-	ContentVersion  string         `json:"content_version"`
-	Removed         bool           `json:"removed"`
-	URL             string         `json:"url"`
-	Type            *string        `json:"type"`
-	Stage           string         `json:"stage"`
-	Priority        *string        `json:"priority"`
-	Blocked         bool           `json:"blocked"`
-	BlockedReason   *string        `json:"blocked_reason"`
-	Sensitive       bool           `json:"sensitive"`
-	NeedsOwner      bool           `json:"needs_owner"`
-	OwnerAction     *string        `json:"owner_action"`
-	CreatedAt       time.Time      `json:"created_at"`
-	UpdatedAt       time.Time      `json:"updated_at"`
-	StageSince      time.Time      `json:"stage_since"`
-	Author          string         `json:"author"`
-	PR              *PR            `json:"pr"`
-	Reviews         []ReviewStatus `json:"reviews,omitempty"`
-	ProductionPRURL *string        `json:"production_pr_url"`
-	Run             *Run           `json:"run"`
-	AllowedMoves    []string       `json:"allowed_moves"`
-	AllowedReturns  []string       `json:"allowed_returns,omitempty"`
-	AllowedActions  []string       `json:"allowed_actions"`
-	Round           int            `json:"round,omitempty"`
-	OwnerTurn       bool           `json:"owner_turn,omitempty"`
-	Returning       *ReturnStatus  `json:"returning,omitempty"`
-	Merged          bool           `json:"merged,omitempty"`
-	BranchURL       string         `json:"branch_url,omitempty"`
-	Closed          *ItemClosure   `json:"closed,omitempty"`
-	Closing         *ItemClosing   `json:"closing,omitempty"`
-	WorkStatus      *WorkStatus    `json:"work_status,omitempty"`
-	Problem         *ProblemInfo   `json:"problem,omitempty"`
-	Division        *DivisionView  `json:"division,omitempty"`
+	Repo            string            `json:"repo"`
+	Number          int               `json:"number"`
+	Title           string            `json:"title"`
+	ContentVersion  string            `json:"content_version"`
+	Removed         bool              `json:"removed"`
+	URL             string            `json:"url"`
+	Type            *string           `json:"type"`
+	Stage           string            `json:"stage"`
+	Priority        *string           `json:"priority"`
+	Blocked         bool              `json:"blocked"`
+	BlockedReason   *string           `json:"blocked_reason"`
+	Sensitive       bool              `json:"sensitive"`
+	NeedsOwner      bool              `json:"needs_owner"`
+	OwnerAction     *string           `json:"owner_action"`
+	CreatedAt       time.Time         `json:"created_at"`
+	UpdatedAt       time.Time         `json:"updated_at"`
+	StageSince      time.Time         `json:"stage_since"`
+	Author          string            `json:"author"`
+	PR              *PR               `json:"pr"`
+	Reviews         []ReviewStatus    `json:"reviews,omitempty"`
+	ProductionPRURL *string           `json:"production_pr_url"`
+	Run             *Run              `json:"run"`
+	AllowedMoves    []string          `json:"allowed_moves"`
+	AllowedReturns  []string          `json:"allowed_returns,omitempty"`
+	AllowedActions  []string          `json:"allowed_actions"`
+	Round           int               `json:"round,omitempty"`
+	OwnerTurn       bool              `json:"owner_turn,omitempty"`
+	Returning       *ReturnStatus     `json:"returning,omitempty"`
+	Merged          bool              `json:"merged,omitempty"`
+	BranchURL       string            `json:"branch_url,omitempty"`
+	Closed          *ItemClosure      `json:"closed,omitempty"`
+	Closing         *ItemClosing      `json:"closing,omitempty"`
+	WorkStatus      *WorkStatus       `json:"work_status,omitempty"`
+	Problem         *ProblemInfo      `json:"problem,omitempty"`
+	Division        *DivisionView     `json:"division,omitempty"`
+	Readiness       *ReadinessSummary `json:"readiness,omitempty"`
 	// Parts counts the parts of a divided task. It is absent when one agent does the whole task.
 	Parts *PartsCount `json:"parts,omitempty"`
+}
+
+const (
+	ReadinessChecking  = "checking"
+	ReadinessQuestions = "questions"
+	ReadinessReady     = "ready"
+)
+
+// ReadinessSummary is what the board card shows of the readiness check.
+type ReadinessSummary struct {
+	State         string `json:"state"`
+	OpenQuestions int    `json:"open_questions"`
+}
+
+// ReadinessCheck records what the Lead checked before Pronto.
+type ReadinessCheck struct {
+	Goal          string   `json:"goal"`
+	Criteria      string   `json:"criteria"`
+	Verification  string   `json:"verification"`
+	AccessAndData string   `json:"access_and_data"`
+	Dependencies  string   `json:"dependencies"`
+	Risks         string   `json:"risks"`
+	Size          string   `json:"size"`
+	Checked       []string `json:"checked"`
+}
+
+// ReadinessQuestion is one missing item the owner needs to answer before Pronto.
+type ReadinessQuestion struct {
+	ID       string   `json:"id"`
+	Topic    string   `json:"topic"`
+	Question string   `json:"question"`
+	Options  []string `json:"options,omitempty"`
+}
+
+// ReadinessAnswer is the owner's answer to one readiness question.
+type ReadinessAnswer struct {
+	ID     string    `json:"id"`
+	Topic  string    `json:"topic,omitempty"`
+	Answer string    `json:"answer"`
+	At     time.Time `json:"at"`
+}
+
+// Readiness is the full readiness state published in board.Detail.
+type Readiness struct {
+	State      string              `json:"state"`
+	Digest     string              `json:"digest,omitempty"`
+	Rounds     int                 `json:"rounds"`
+	Check      *ReadinessCheck     `json:"check,omitempty"`
+	Questions  []ReadinessQuestion `json:"questions,omitempty"`
+	Answers    []ReadinessAnswer   `json:"answers,omitempty"`
+	Missing    []string            `json:"missing,omitempty"`
+	WaitReason string              `json:"wait_reason,omitempty"`
+	ForceSpec  bool                `json:"force_spec,omitempty"`
+	UpdatedAt  time.Time           `json:"updated_at,omitempty"`
 }
 
 // PartsCount is how far the parts of a task are. Accepted includes those already joined.
@@ -181,9 +236,10 @@ type Detail struct {
 	Events  []Event       `json:"events"`
 	Related []RelatedTask `json:"related,omitempty"`
 	// With the agent runtime (docs/v2/orchestration.md).
-	Plan     *Plan     `json:"plan,omitempty"`
-	Messages []Message `json:"messages,omitempty"`
-	Rounds   []Round   `json:"rounds,omitempty"`
+	Plan      *Plan      `json:"plan,omitempty"`
+	Messages  []Message  `json:"messages,omitempty"`
+	Readiness *Readiness `json:"readiness,omitempty"`
+	Rounds    []Round    `json:"rounds,omitempty"`
 	// Metrics is filled when the item is read, from Facts (docs/v2/metrics.md).
 	Metrics *TaskMetrics `json:"metrics,omitempty"`
 	Facts   *TaskFacts   `json:"-"`

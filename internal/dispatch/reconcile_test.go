@@ -249,7 +249,7 @@ func TestEachTamperNeedsAcknowledgement(t *testing.T) {
 	for _, method := range []string{"dashboard", "github"} {
 		t.Run(method, func(t *testing.T) {
 			f := newFixture(t)
-			f.f.labels([]string{"type:bug", "sensitive", "stage:ready"}, testOwner)
+			readySensitive(f, "bug")
 			f.until(t, func() bool { return f.current("review") })
 			f.f.addLabel(12, "stage:staging", "triage")
 			f.until(t, f.blocked)
@@ -285,6 +285,12 @@ func TestEachTamperNeedsAcknowledgement(t *testing.T) {
 func TestDashboardApprovalAcceptsGitHubClockAhead(t *testing.T) {
 	f := newFixture(t)
 	f.f.i.Body += specMarker + testSpec
+	f.s.mu.Lock()
+	f.s.record(testRepo, 12).Readiness = &readinessState{
+		State: board.ReadinessReady, Digest: contentVersion(f.f.i), CheckedTitle: f.f.i.Title, CheckedBody: f.f.i.Body, UpdatedAt: utcNow(),
+	}
+	_ = f.s.save()
+	f.s.mu.Unlock()
 	f.f.editor, f.f.edit = &gqlActor{Type: "User", Login: allowedAuthor}, ptr(utcNow().Add(5*time.Minute))
 	cookie := loginFixture(t, f)
 	if r := httpFixture(f, "POST", itemAPI+"/move", approvePayload(f), cookie, true); r.Code != 200 {
@@ -298,6 +304,12 @@ func TestDashboardApprovalRejectsUnseenContent(t *testing.T) {
 		t.Run(fmt.Sprintf("blocked=%t", blocked), func(t *testing.T) {
 			f := newFixture(t)
 			f.f.i.Body += specMarker + testSpec
+			f.s.mu.Lock()
+			f.s.record(testRepo, 12).Readiness = &readinessState{
+				State: board.ReadinessReady, Digest: contentVersion(f.f.i), CheckedTitle: f.f.i.Title, CheckedBody: f.f.i.Body, UpdatedAt: utcNow(),
+			}
+			_ = f.s.save()
+			f.s.mu.Unlock()
 			if blocked {
 				f.f.addLabel(12, "sensitive", testOwner)
 				f.f.addLabel(12, "blocked", testBot)
@@ -331,6 +343,12 @@ func TestDashboardApprovalRejectsUnseenContent(t *testing.T) {
 				!strings.Contains(fmt.Sprint(latest["body_markdown"]), "A new condition") {
 				t.Fatalf("conflict did not refresh the detail: %v", latest)
 			}
+			f.s.mu.Lock()
+			f.s.record(testRepo, 12).Readiness = &readinessState{
+				State: board.ReadinessReady, Digest: contentVersion(f.f.i), CheckedTitle: f.f.i.Title, CheckedBody: f.f.i.Body, UpdatedAt: utcNow(),
+			}
+			_ = f.s.save()
+			f.s.mu.Unlock()
 			payload := fmt.Sprintf(`{"from":"refining","to":"ready","content_version":%q}`, latest["content_version"])
 			if r := httpFixture(f, "POST", itemAPI+"/move", payload, cookie, true); r.Code != 200 {
 				t.Fatalf("approve refreshed content: %d %s", r.Code, r.Body)
@@ -348,6 +366,12 @@ func TestReappliedSensitivityRequiresNewApproval(t *testing.T) {
 	f := newFixture(t)
 	f.f.i.Body += specMarker + testSpec
 	f.f.addLabel(12, "sensitive", "triage")
+	f.s.mu.Lock()
+	f.s.record(testRepo, 12).Readiness = &readinessState{
+		State: board.ReadinessReady, Digest: contentVersion(f.f.i), CheckedTitle: f.f.i.Title, CheckedBody: f.f.i.Body, UpdatedAt: utcNow(),
+	}
+	_ = f.s.save()
+	f.s.mu.Unlock()
 	cookie := loginFixture(t, f)
 	if r := httpFixture(f, "POST", itemAPI+"/move", approvePayload(f), cookie, true); r.Code != 200 {
 		t.Fatalf("approve: %d %s", r.Code, r.Body)
@@ -435,6 +459,12 @@ func TestTimelineFailureDoesNotStallOtherItems(t *testing.T) {
 			f.f.removeLabel(13, "type:feature", testOwner)
 			f.f.addLabel(13, "stage:ready", testOwner)
 			f.f.addLabel(13, "type:bug", testOwner)
+			f.s.mu.Lock()
+			f.s.record(testRepo, 13).Readiness = &readinessState{
+				State: board.ReadinessReady, Digest: contentVersion(i), CheckedTitle: i.Title, CheckedBody: i.Body, UpdatedAt: utcNow(),
+			}
+			_ = f.s.save()
+			f.s.mu.Unlock()
 			count, unexpected := 0, false
 			intercept(f, func(r *http.Request) *http.Response {
 				if r.URL.Host != strings.TrimPrefix(f.g.base, "http://") {

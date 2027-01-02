@@ -17,6 +17,17 @@ var agyEntry = AgentEntry{cliAGY, "google", ""}
 
 func readySensitive(f *fixture, issueType string) {
 	f.f.labels([]string{"type:" + issueType, "sensitive", "stage:ready"}, testOwner)
+	f.s.mu.Lock()
+	defer f.s.mu.Unlock()
+	r := f.s.record(testRepo, 12)
+	r.Readiness = &readinessState{
+		State:        board.ReadinessReady,
+		Digest:       contentVersion(f.f.i),
+		CheckedTitle: f.f.i.Title,
+		CheckedBody:  f.f.i.Body,
+		UpdatedAt:    utcNow(),
+	}
+	_ = f.s.save()
 }
 
 func reviewerAnswer(approved bool, summary string, findings ...string) string {

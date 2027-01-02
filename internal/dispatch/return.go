@@ -25,7 +25,7 @@ const (
 
 	maxReturnReasonRunes  = 2000
 	reasonReturnedByOwner = "A tarefa foi devolvida pelo dono."
-	returnReplanNote      = "The owner sent this task back for a new refinement round. Write a revised specification that uses the updated issue text and takes into account the return reason and previous round summary provided as data below, or ask in owner_questions what you cannot decide."
+	returnReplanNote      = "The owner sent this task back for a new refinement round. Write a revised specification that uses the updated issue text and takes into account the return reason and previous round summary provided as data below, or ask in readiness.questions what you cannot decide."
 )
 
 type returnIntent struct {
@@ -55,14 +55,6 @@ type taskRound struct {
 	ContentVersion string             `json:"content_version,omitempty"`
 	PR             int                `json:"pr,omitempty"`
 	Outcome        string             `json:"outcome,omitempty"`
-}
-
-// shouldLeadRunLocked decides whether the Lead should run right now for a task in Refinamento.
-func (s *Service) shouldLeadRunLocked(c card, r *record) bool {
-	if r.OwnerTurn {
-		return false
-	}
-	return !(hasSpec(c) && r.ReplanNote == "") && !r.LeadDone
 }
 
 // returnBlockedByTrust reports a block the owner must settle before a task can be returned.
@@ -559,6 +551,8 @@ func refineRefusal(c card, rec *record) *itemActionError {
 		return &itemActionError{http.StatusConflict, "O controle ou o histórico desta task precisa ser resolvido antes."}
 	case c.item.Stage != "refining" || !rec.OwnerTurn:
 		return &itemActionError{http.StatusConflict, "Esta task não está aguardando pedido de refinamento."}
+	case rec.Readiness != nil && rec.Readiness.State == board.ReadinessQuestions && len(rec.Readiness.Questions) > 0:
+		return &itemActionError{http.StatusConflict, "Responda às perguntas abertas antes de pedir refinamento."}
 	}
 	return nil
 }
@@ -1042,20 +1036,24 @@ func (s *Service) finishReturnLocked(ctx context.Context, c *card, r *record, p 
 
 	// Target-stage state.
 	switch ri.To {
-	case "refining":
+	case "refining", "backlog":
 		r.ReadyDigest, r.ReadyAt, r.TelegramReady = "", time.Time{}, ""
 		r.LeadDone, r.PlanDigest, r.PendingPlanDigest = false, "", ""
-		r.OwnerTurn = true
+		r.OwnerTurn = ri.To == "refining"
 		r.RefineNote = ""
 		r.ReplanNote = returnReplanNote
 		r.ReturnSummary = summary
-	case "backlog":
-		r.ReadyDigest, r.ReadyAt, r.TelegramReady = "", time.Time{}, ""
-		r.LeadDone, r.PlanDigest, r.PendingPlanDigest = false, "", ""
-		r.OwnerTurn = false
-		r.RefineNote = ""
-		r.ReplanNote = returnReplanNote
-		r.ReturnSummary = summary
+		var prevAnswers []board.ReadinessAnswer
+		if r.Readiness != nil && len(r.Readiness.Answers) > 0 {
+			prevAnswers = slices.Clone(r.Readiness.Answers)
+		}
+		r.Readiness = &readinessState{
+			State:         board.ReadinessChecking,
+			Answers:       prevAnswers,
+			AutoReady:     true,
+			NotifiedRound: 0,
+			UpdatedAt:     utcNow(),
+		}
 	case "in-progress":
 		r.OwnerTurn = false
 		r.RefineNote = ""

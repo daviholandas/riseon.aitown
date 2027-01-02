@@ -968,7 +968,7 @@ func boardItemBlocked(repo string, num int, title string) (item board.Item) {
 func TestProjectsPauseDoesNotStrandReadyRetryOrCorrection(t *testing.T) {
 	t.Run("ready item stays in ready while paused and starts after resume", func(t *testing.T) {
 		f := newFixture(t)
-		f.f.labels([]string{"type:bug", "stage:ready"}, testOwner)
+		ready(f, "bug", testOwner)
 		if _, err := f.s.PauseProject(context.Background(), testRepo, "finish"); err != nil {
 			t.Fatalf("pause: %v", err)
 		}

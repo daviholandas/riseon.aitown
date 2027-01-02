@@ -199,6 +199,12 @@ func TestReviewWithdrawnApproval(t *testing.T) {
 	const move = "/api/v1/items/octo-org/example/12/move"
 	approve := func(t *testing.T, f *fixture, cookie *http.Cookie) {
 		t.Helper()
+		f.s.mu.Lock()
+		f.s.record(testRepo, 12).Readiness = &readinessState{
+			State: board.ReadinessReady, Digest: contentVersion(f.f.i), CheckedTitle: f.f.i.Title, CheckedBody: f.f.i.Body, UpdatedAt: utcNow(),
+		}
+		_ = f.s.save()
+		f.s.mu.Unlock()
 		if r := httpFixture(f, "POST", move, approvePayload(f), cookie, true); r.Code != 200 {
 			t.Fatalf("approve: %d %s", r.Code, r.Body)
 		}
@@ -229,7 +235,7 @@ func TestReviewWithdrawnApproval(t *testing.T) {
 		f.f.edit = ptr(utcNow().Add(time.Second))
 		f.f.editor = &gqlActor{Type: "User", Login: allowedAuthor}
 		tick(f, 6)
-		if len(f.worker.req) != 0 || f.f.prCreated != 0 {
+		if len(engineerRequests(f)) != 0 || f.f.prCreated != 0 {
 			t.Fatal("an edit after the approval started the Engineer")
 		}
 	})

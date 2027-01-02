@@ -19,9 +19,10 @@ type TaskFacts struct {
 	OwnerReviewed bool // the Owner asked for changes on the pull request
 	OwnerMessaged bool // the Owner guided, paused or asked for an adjustment
 	// Adjustments and LeadMessages are when the Owner wrote what can send work back.
-	Adjustments  []time.Time
-	LeadMessages []time.Time
-	Returns      []ReturnFact
+	Adjustments     []time.Time
+	LeadMessages    []time.Time
+	ReadinessRounds int
+	Returns         []ReturnFact
 }
 
 type StageChange struct {
@@ -34,24 +35,26 @@ type TimeSpan struct{ From, To time.Time }
 
 // TaskMetrics are the delivery numbers of one task. A nil value has no sample.
 type TaskMetrics struct {
-	StartedAt       *time.Time     `json:"started_at"`
-	MergedAt        *time.Time     `json:"merged_at"`
-	LeadTimeHours   *float64       `json:"lead_time_hours"`
-	Stages          []StageTime    `json:"stages"`
-	AgentHours      *float64       `json:"agent_hours"`
-	OwnerWaitHours  *float64       `json:"owner_wait_hours"`
-	Breakdown       *TimeBreakdown `json:"breakdown"`
-	Tokens          *TokenTotals   `json:"tokens"`
-	Runs            int            `json:"runs"`
-	FailedRuns      int            `json:"failed_runs"`
-	Corrections     Corrections    `json:"corrections"`
-	FirstPassChecks *bool          `json:"first_pass_checks"`
-	WithoutOwnerFix *bool          `json:"without_owner_fix"`
-	AgentChanges    int            `json:"agent_changes"`
-	Blocked         int            `json:"blocked"`
-	Returns         int            `json:"returns"`
-	ReturnsByFrom   map[string]int `json:"returns_by_from,omitempty"`
-	Findings        map[string]int `json:"findings,omitempty"`
+	StartedAt        *time.Time     `json:"started_at"`
+	MergedAt         *time.Time     `json:"merged_at"`
+	LeadTimeHours    *float64       `json:"lead_time_hours"`
+	Stages           []StageTime    `json:"stages"`
+	AgentHours       *float64       `json:"agent_hours"`
+	OwnerWaitHours   *float64       `json:"owner_wait_hours"`
+	Breakdown        *TimeBreakdown `json:"breakdown"`
+	Tokens           *TokenTotals   `json:"tokens"`
+	Runs             int            `json:"runs"`
+	FailedRuns       int            `json:"failed_runs"`
+	Corrections      Corrections    `json:"corrections"`
+	FirstPassChecks  *bool          `json:"first_pass_checks"`
+	WithoutOwnerFix  *bool          `json:"without_owner_fix"`
+	AgentChanges     int            `json:"agent_changes"`
+	Blocked          int            `json:"blocked"`
+	MissingInfoStops int            `json:"missing_info_stops"`
+	ReadinessRounds  int            `json:"readiness_rounds"`
+	Returns          int            `json:"returns"`
+	ReturnsByFrom    map[string]int `json:"returns_by_from,omitempty"`
+	Findings         map[string]int `json:"findings,omitempty"`
 }
 
 type StageTime struct {

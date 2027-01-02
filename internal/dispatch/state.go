@@ -103,6 +103,8 @@ type record struct {
 	CoordinatorRefusals   int             `json:",omitempty"`
 	// Return is set while a message sends the item back: "adjust" or "scope" (messages_return.go).
 	Return string `json:",omitempty"`
+	// Readiness is the check that must pass before a task enters Pronto (readiness.go).
+	Readiness *readinessState `json:",omitempty"`
 	// ReturnIntent is the durable intention of an owner return, scope change or adjustment (return.go).
 	ReturnIntent *returnIntent `json:",omitempty"`
 	// OwnerTurn holds the Lead after an owner return to Refinamento until POST .../refine.

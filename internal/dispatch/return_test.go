@@ -205,8 +205,8 @@ func TestReturnBlockedEngineerToRefiningWaitAndRefine(t *testing.T) {
 	if len(f.ran("lead")) != leadBefore {
 		t.Fatalf("Lead ran before owner called refine: %d -> %d", leadBefore, len(f.ran("lead")))
 	}
-	if f.s.shouldLeadRunLocked(card{issue: f.f.i}, r) {
-		t.Fatal("shouldLeadRunLocked should be false while OwnerTurn")
+	if f.s.leadShouldRun(card{issue: f.f.i, item: board.Item{Stage: "refining"}}, r, contentVersion(f.f.i)) {
+		t.Fatal("leadShouldRun should be false while OwnerTurn")
 	}
 	// Owner edits issue on GitHub (trusted owner) and requests refine with optional note.
 	f.f.i.Body = "## Problem\nUpdated requirements with postgres:// format.\n"

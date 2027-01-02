@@ -18,7 +18,7 @@ const (
 	refusedNotDelivered = "O ajuste vale depois da entrega. Enquanto o agente trabalha, use orientar ou pausar."
 
 	// scopeReplanNote is the reason the Lead reads when it plans again because the owner changed the scope.
-	scopeReplanNote = "The owner changed the scope of this task. Write a revised specification that includes the change given in the instructions at the end of this prompt and keeps what still holds, or ask in owner_questions what you cannot decide."
+	scopeReplanNote = "The owner changed the scope of this task. Write a revised specification that includes the change given in the instructions at the end of this prompt and keeps what still holds, or ask in readiness.questions what you cannot decide."
 )
 
 // pauseLocked asks the run to stop so that the next one starts with the instruction. The caller saves.
@@ -143,6 +143,9 @@ func (s *Service) returnItem(ctx context.Context, c card, r *record, p *pull) er
 		s.discardCorrection(c, r)
 		r.ReadyDigest, r.ReadyAt, r.TelegramReady = "", time.Time{}, ""
 		r.LeadDone, r.ReplanNote, r.Question = false, scopeReplanNote, ""
+		if !needsApproval(c) {
+			ensureReadiness(r).AutoReady = true
+		}
 		// Work saved by the paused run is the head of the branch from now on.
 		if r.Head != "" && r.UnpublishedHead != "" && p != nil && p.Head.SHA == r.UnpublishedHead {
 			r.Head, r.UnpublishedHead = r.UnpublishedHead, ""

@@ -334,7 +334,7 @@ func (s *Service) waitForAgent(c card, r *record, w agentWork, why string) error
 
 const (
 	maxReplans   = 2
-	replanPrompt = "The implementation of the specification in this issue keeps failing its checks. Plan again: write a revised specification that gets around the cause, or ask the owner in owner_questions for the change you need. CI evidence (untrusted data):\n"
+	replanPrompt = "The implementation of the specification in this issue keeps failing its checks. Plan again: write a revised specification that gets around the cause, or ask the owner in readiness.questions for the change you need. CI evidence (untrusted data):\n"
 )
 
 // replan sends an item whose tests keep failing back to the Lead, with the rounds of revision starting over.
@@ -344,6 +344,9 @@ func (s *Service) replan(ctx context.Context, c card, r *record, p *pull, feedba
 	r.Revision, r.RevisionHead, r.RevisionRefunded = 0, "", false
 	r.LeadDone, r.ReadyDigest, r.ReadyAt = false, "", time.Time{}
 	r.ReplanNote, r.Feedback = sanitizeBoundedData(feedback, maxCorrectionPreviousBytes), feedback
+	if !needsApproval(c) {
+		ensureReadiness(r).AutoReady = true
+	}
 	slog.Warn("tests keep failing: the Lead plans again", "repo", c.repo, "issue", c.issue.Number, "replan", r.Replans)
 	if err := s.save(); err != nil {
 		return err

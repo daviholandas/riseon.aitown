@@ -7,10 +7,11 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/daviholandas/riseon.aitown/internal/board"
 	"github.com/daviholandas/riseon.aitown/internal/store"
 )
 
-const editReplanNote = "The owner edited this task while it was ready. Write a revised specification that reflects the updated issue text, or ask in owner_questions what you cannot decide."
+const editReplanNote = "The owner edited this task while it was ready. Write a revised specification that reflects the updated issue text, or ask in readiness.questions what you cannot decide."
 
 type editItemRequest struct {
 	ContentVersion string  `json:"content_version"`
@@ -292,8 +293,16 @@ func (s *Service) finishEditLocked(ctx context.Context, k string, r *record, pe 
 		toStage = "refining"
 	}
 	repo, n := splitKey(k)
-	s.keepVersionLocked(withOrigin(ctx, pe.Actor, pe.Source), repo, issue{Number: n, Title: pe.AfterTitle, Body: pe.AfterBody}, pe.AfterVersion)
-	s.tellLocked(withOrigin(ctx, pe.Actor, pe.Source), store.Event{
+	editCtx := withOrigin(ctx, pe.Actor, pe.Source)
+	if pe.FromStage == "backlog" || pe.FromStage == "refining" || pe.FromStage == "ready" {
+		s.invalidateReadinessIfChangedLocked(editCtx, card{
+			repo:  repo,
+			issue: issue{Number: n, Title: pe.AfterTitle, Body: pe.AfterBody},
+			item:  board.Item{Stage: toStage},
+		}, r, pe.AfterVersion)
+	}
+	s.keepVersionLocked(editCtx, repo, issue{Number: n, Title: pe.AfterTitle, Body: pe.AfterBody}, pe.AfterVersion)
+	s.tellLocked(editCtx, store.Event{
 		Task: k, Kind: "edited", From: pe.FromStage, To: toStage, Detail: eventDetail(map[string]any{
 			"fields":         pe.Fields,
 			"before_version": pe.BeforeVersion,

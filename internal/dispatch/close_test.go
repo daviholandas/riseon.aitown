@@ -334,6 +334,12 @@ func TestReopenedIssueClearsClosedAndRequiresNewApproval(t *testing.T) {
 	// Approve feature in ready, then close it as cancelled, then reopen it on GitHub.
 	f.f.labels([]string{"stage:ready", "type:feature"}, testOwner)
 	f.f.i.Body = "Spec body" + specMarker + "## Specification\nPlan\n## Acceptance criteria\n- Done\n"
+	f.s.mu.Lock()
+	f.s.record(testRepo, 12).Readiness = &readinessState{
+		State: board.ReadinessReady, Digest: contentVersion(f.f.i), CheckedTitle: f.f.i.Title, CheckedBody: f.f.i.Body, UpdatedAt: utcNow(),
+	}
+	_ = f.s.save()
+	f.s.mu.Unlock()
 	f.s.Tick(context.Background())
 
 	code, body := postClose(t, f, "12", map[string]any{"outcome": "cancelled"})
