@@ -21,6 +21,7 @@ type TaskFacts struct {
 	// Adjustments and LeadMessages are when the Owner wrote what can send work back.
 	Adjustments  []time.Time
 	LeadMessages []time.Time
+	Returns      []ReturnFact
 }
 
 type StageChange struct {
@@ -48,6 +49,8 @@ type TaskMetrics struct {
 	WithoutOwnerFix *bool          `json:"without_owner_fix"`
 	AgentChanges    int            `json:"agent_changes"`
 	Blocked         int            `json:"blocked"`
+	Returns         int            `json:"returns"`
+	ReturnsByFrom   map[string]int `json:"returns_by_from,omitempty"`
 	Findings        map[string]int `json:"findings,omitempty"`
 }
 

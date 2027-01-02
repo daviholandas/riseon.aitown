@@ -153,6 +153,8 @@ func (s *Service) Handler() http.Handler {
 	mux.HandleFunc("POST /api/v1/items/{owner}/{repo}/{number}/retry", s.retry)
 	mux.HandleFunc("POST /api/v1/items/{owner}/{repo}/{number}/answer", s.answer)
 	mux.HandleFunc("POST /api/v1/items/{owner}/{repo}/{number}/stop", s.stop)
+	mux.HandleFunc("POST /api/v1/items/{owner}/{repo}/{number}/return", s.returnItemHTTP)
+	mux.HandleFunc("POST /api/v1/items/{owner}/{repo}/{number}/refine", s.refineItemHTTP)
 	mux.HandleFunc("POST /api/v1/items/{owner}/{repo}/{number}/close", s.closeItem)
 	mux.HandleFunc("GET /api/v1/agents", s.agents)
 	mux.HandleFunc("GET /api/v1/models", s.getModels)
@@ -473,6 +475,8 @@ func (s *Service) moveItemLocked(ctx context.Context, c card, rec *record, to st
 		rec.RevisionRefunded, rec.ReplanNote = false, ""
 		if rec.BlockedReason == reasonPlanInvalid {
 			rec.ReplanNote = planInvalidNote
+		} else if rec.ReturnSummary != "" {
+			rec.ReplanNote = returnReplanNote
 		}
 	}
 	if s.agentMode() {
@@ -553,7 +557,7 @@ func (s *Service) retryItem(w http.ResponseWriter, r *http.Request, acceptHistor
 					fail(w, 502, "Não foi possível verificar o PR no GitHub.")
 					return
 				}
-			} else if p, err := s.g.findPull(r.Context(), c.repo, branch(c.issue.Number), base, s.cfg.AppBot); err != nil {
+			} else if p, err := s.findPull(r.Context(), c.repo, branch(c.issue.Number), base, rec); err != nil {
 				if c.item.Stage == "staging" || c.item.Stage == "done" {
 					fail(w, 502, "Não foi possível verificar o PR no GitHub.")
 					return

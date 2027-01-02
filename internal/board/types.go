@@ -26,6 +26,10 @@ type Item struct {
 	ProductionPRURL *string        `json:"production_pr_url"`
 	Run             *Run           `json:"run"`
 	AllowedMoves    []string       `json:"allowed_moves"`
+	AllowedReturns  []string       `json:"allowed_returns,omitempty"`
+	Round           int            `json:"round,omitempty"`
+	OwnerTurn       bool           `json:"owner_turn,omitempty"`
+	Returning       *ReturnStatus  `json:"returning,omitempty"`
 	Merged          bool           `json:"merged,omitempty"`
 	BranchURL       string         `json:"branch_url,omitempty"`
 	Closed          *ItemClosure   `json:"closed,omitempty"`
@@ -117,6 +121,7 @@ type Run struct {
 	Provider          string       `json:"provider"`
 	Model             string       `json:"model"`
 	Attempt           int          `json:"attempt"`
+	Round             int          `json:"round,omitempty"`
 	StartedAt         time.Time    `json:"started_at"`
 	FinishedAt        *time.Time   `json:"finished_at"`
 	InputTokens       int64        `json:"input_tokens"`
@@ -167,6 +172,7 @@ type Detail struct {
 	// With the agent runtime (docs/v2/orchestration.md).
 	Plan     *Plan     `json:"plan,omitempty"`
 	Messages []Message `json:"messages,omitempty"`
+	Rounds   []Round   `json:"rounds,omitempty"`
 	// Metrics is filled when the item is read, from Facts (docs/v2/metrics.md).
 	Metrics *TaskMetrics `json:"metrics,omitempty"`
 	Facts   *TaskFacts   `json:"-"`

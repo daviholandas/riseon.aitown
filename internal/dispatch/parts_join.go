@@ -265,13 +265,13 @@ func (s *Service) finalizePlan(ctx context.Context, c card, r *record) error {
 		return err
 	}
 	name := branch(c.issue.Number)
-	p, err := s.g.findPull(ctx, c.repo, name, base, s.cfg.AppBot)
+	p, err := s.findPull(ctx, c.repo, name, base, r)
 	if err == nil && p == nil {
 		if err := s.openPull(ctx, c, r, base); err != nil {
 			return err
 		}
 		crashPoint("pull-opened")
-		p, err = s.g.findPull(ctx, c.repo, name, base, s.cfg.AppBot)
+		p, err = s.findPull(ctx, c.repo, name, base, r)
 	}
 	if errors.Is(err, errUnsafePull) {
 		return s.block(ctx, c, r, reasonBranch)
@@ -288,6 +288,7 @@ func (s *Service) finalizePlan(ctx context.Context, c card, r *record) error {
 	r.Head, r.UnpublishedHead = r.Plan.Head, ""
 	r.Provider = r.writer()
 	r.Pull, r.PullOpenedAt, r.PullChecks = p.Number, p.Created.UTC(), "pending"
+	r.setCurrentRoundPR(p.Number)
 	r.clearReviews()
 	if r.InitialBase == "" {
 		r.InitialBase = r.Plan.Base

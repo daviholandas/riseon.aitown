@@ -84,7 +84,7 @@ func (s *Service) closeItem(w http.ResponseWriter, r *http.Request) {
 		merged := rec.PullMerged
 		if !merged && (rec.Head != "" || rec.Pull != 0 || c.item.Stage == "staging") {
 			if base, berr := s.g.defaultBranch(r.Context(), repo); berr == nil {
-				if p, perr := s.g.findPull(r.Context(), repo, branch(n), base, s.cfg.AppBot); perr == nil && p != nil && p.MergedAt != nil {
+				if p, perr := s.findPull(r.Context(), repo, branch(n), base, rec); perr == nil && p != nil && p.MergedAt != nil {
 					merged = true
 					rec.PullMerged = true
 				}
@@ -247,7 +247,7 @@ func (s *Service) closeItem(w http.ResponseWriter, r *http.Request) {
 		merged := rec.PullMerged
 		if !merged && (rec.Head != "" || rec.Pull != 0 || c.item.Stage == "staging") {
 			if base, berr := s.g.defaultBranch(r.Context(), repo); berr == nil {
-				if p, perr := s.g.findPull(r.Context(), repo, branch(n), base, s.cfg.AppBot); perr == nil && p != nil && p.MergedAt != nil {
+				if p, perr := s.findPull(r.Context(), repo, branch(n), base, rec); perr == nil && p != nil && p.MergedAt != nil {
 					merged = true
 					rec.PullMerged = true
 				}
@@ -298,7 +298,7 @@ func (s *Service) reconcilePublishBeforeCloseLocked(ctx context.Context, c card,
 	if err != nil {
 		return err
 	}
-	p, err := s.g.findPull(ctx, c.repo, branch(c.issue.Number), base, s.cfg.AppBot)
+	p, err := s.findPull(ctx, c.repo, branch(c.issue.Number), base, r)
 	if err != nil && !errors.Is(err, errUnsafePull) {
 		return err
 	}
@@ -414,7 +414,7 @@ func (s *Service) finishCloseLocked(ctx context.Context, c card, r *record) erro
 		if err != nil {
 			return errors.New("não foi possível consultar a branch padrão no GitHub")
 		}
-		p, err := s.g.findPull(ctx, c.repo, branch(c.issue.Number), base, s.cfg.AppBot)
+		p, err := s.findPull(ctx, c.repo, branch(c.issue.Number), base, r)
 		if err != nil && !errors.Is(err, errUnsafePull) {
 			return errors.New("não foi possível consultar o PR no GitHub")
 		}
@@ -502,6 +502,18 @@ func (s *Service) computeWorkStatus(c card, r *record, i board.Item) *board.Work
 			Since:    i.Closing.RequestedAt,
 		}
 	}
+	if i.Returning != nil {
+		label := "Confirmando devolução da task"
+		if i.Returning.Error != "" {
+			label = i.Returning.Error
+		}
+		return &board.WorkStatus{
+			State:    "waiting",
+			WaitKind: "stop",
+			Label:    label,
+			Since:    i.Returning.At,
+		}
+	}
 	if (i.Closed != nil && c.issue.State == "closed") || (c.issue.State == "closed" && i.Closing == nil) {
 		label := "Concluída"
 		since := c.issue.Updated.UTC()
@@ -558,6 +570,14 @@ func (s *Service) computeWorkStatus(c card, r *record, i board.Item) *board.Work
 			State:    "waiting",
 			WaitKind: "owner",
 			Label:    label,
+			Since:    i.StageSince,
+		}
+	}
+	if i.OwnerTurn {
+		return &board.WorkStatus{
+			State:    "waiting",
+			WaitKind: "owner",
+			Label:    "Aguardando você (editar e refinar)",
 			Since:    i.StageSince,
 		}
 	}

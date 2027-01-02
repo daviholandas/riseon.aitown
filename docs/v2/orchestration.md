@@ -98,7 +98,7 @@ If no Lead can work, the running parts finish and are saved, and deliveries wait
 | `adjust` | After the delivery, the item returns to the Engineer with the request, on the same branch and pull request |
 
 - Only the owner and the Lead write instructions. Text of a repository, a command or an agent never enters as one: agent text is shown to the owner and given to the Lead as data.
-- A message does not approve, skip a stage or raise a limit. With `changes_scope: true` the item goes back to refinement with the text, and needs a new approval by the usual rules.
+- A message does not approve, skip a stage or raise a limit. With `changes_scope: true` the item goes back to refinement with the text, and needs a new approval by the usual rules. Unlike an owner return to Refinement (`POST .../return`), a scope change by message does not set `owner_turn` and runs the Lead immediately; both use the same durable `ReturnIntent` mechanism.
 - Agents tell in their answer when an instruction does not fit the approved specification (`blocked`, with the reason). They do not widen the scope alone.
 - At most 4000 characters a message and 20 messages waiting for each item. The last 200 are kept.
 
@@ -131,4 +131,4 @@ A run reserves its `token_budget` (or `run_token_reserve`) until it ends. Each r
 
 ## Item page
 
-`GET /api/v1/items/...` gains `division` (`mode`, `agents`, `reason`, `editable`), `plan` (`contract`, `parts`, `warnings`, `lead_turns`) and `messages`. Each part has `id`, `title`, `state`, `depends_on`, `files`, `agent`, `wait_reason`, `returns`, `tokens`, `token_budget`, `runs`, `branch_url`, `decision` (last one of the Lead) and `updated_at`. The types are in `internal/board/orchestration.go`.
+`GET /api/v1/items/...` gains `division` (`mode`, `agents`, `reason`, `editable`), `plan` (`contract`, `parts`, `warnings`, `lead_turns`), `messages`, `allowed_returns`, `round` (when > 1), `owner_turn`, `returning`, and `rounds` (each round with `number`, `started_at`, `ended_at`, `origin`, `content_version`, `pr`, `pr_url`, `outcome`, `runs`, `tokens`, and `duration_hours`). Each part has `id`, `title`, `state`, `depends_on`, `files`, `agent`, `wait_reason`, `returns`, `tokens`, `token_budget`, `runs`, `branch_url`, `decision` (last one of the Lead) and `updated_at`. The types are in `internal/board/orchestration.go` and `internal/board/return.go`.

@@ -958,6 +958,12 @@ func moves(c card, r *record) []string {
 		}
 		return m
 	}
+	if r != nil && r.OwnerTurn {
+		if c.item.Stage == "refining" {
+			return []string{"backlog"}
+		}
+		return m
+	}
 	if r != nil && (r.Pull != 0 || r.Head != "") {
 		// With a pull request open the owner may still send the item back to
 		// Refinamento and approve it again. The approval is recorded by the move
@@ -1542,7 +1548,7 @@ func (s *Service) startRun(ctx context.Context, c card, r *record, role, reviewK
 	b := s.state.data.Days[day]
 	id := rand.Text()
 	id = strings.ToLower(id)
-	if len(r.Runs)-r.InfraStops >= 50 || len(r.Runs) >= 100 {
+	if roundTotal, roundNonInfra := r.roundRunCounts(); roundNonInfra >= 50 || roundTotal >= 100 {
 		s.discardCorrection(c, r)
 		return s.block(ctx, c, r, reasonRunLimit)
 	}
@@ -1596,7 +1602,7 @@ func (s *Service) startRun(ctx context.Context, c card, r *record, role, reviewK
 		attempt += r.Revision
 	}
 	startedAt := utcNow()
-	r.Runs = append(r.Runs, board.Run{ID: id, Role: role, ReviewKind: reviewKind, State: "queued", Attempt: attempt, StartedAt: startedAt})
+	r.Runs = append(r.Runs, board.Run{ID: id, Role: role, ReviewKind: reviewKind, State: "queued", Attempt: attempt, Round: r.task().currentRound(), StartedAt: startedAt})
 	changeQueued := false
 	if plan != nil {
 		run := &r.Runs[len(r.Runs)-1]
@@ -1884,6 +1890,9 @@ func (s *Service) entry(c card) (board.Item, board.Detail) {
 		}
 		runs = append(runs, r.allRuns()...)
 		for idx := range runs {
+			if runs[idx].Round == 0 {
+				runs[idx].Round = 1
+			}
 			if runs[idx].Summary != nil {
 				runs[idx].Summary = ptr(sanitizeTraceText(*runs[idx].Summary, traceMaxOutputBytes))
 			}
@@ -1951,6 +1960,24 @@ func (s *Service) entry(c card) (board.Item, board.Detail) {
 		}
 	}
 	i.AllowedMoves = moves(c, r)
+	i.AllowedReturns = allowedReturns(c, r)
+	if r != nil {
+		if round := r.currentRound(); round > 1 {
+			i.Round = round
+		}
+		i.OwnerTurn = r.OwnerTurn && i.Stage == "refining"
+		if ri := r.ReturnIntent; ri != nil {
+			i.Returning = &board.ReturnStatus{
+				From:     ri.From,
+				To:       ri.To,
+				Reason:   ri.Reason,
+				KeepCode: ri.KeepCode,
+				Error:    ri.Error,
+				At:       ri.At,
+			}
+		}
+	}
+	rounds := roundsView(c, r, runs)
 	if s.agentMode() || (r != nil && r.Division != nil) {
 		i.Division = s.divisionView(c, r)
 	}
@@ -1958,9 +1985,10 @@ func (s *Service) entry(c card) (board.Item, board.Detail) {
 	if r != nil && r.Closed != nil && c.issue.State == "closed" {
 		i.Blocked, i.BlockedReason, i.OwnerAction, i.NeedsOwner = false, nil, nil, false
 		i.AllowedMoves = []string{}
+		i.AllowedReturns = nil
 		i.WorkStatus = s.computeWorkStatus(c, r, i)
 		slices.SortStableFunc(events, func(a, b board.Event) int { return a.At.Compare(b.At) })
-		return i, board.Detail{Item: i, Body: c.issue.Body, Runs: runs, Events: events, Messages: r.shownMessages(), Facts: taskFacts(c, r)}
+		return i, board.Detail{Item: i, Body: c.issue.Body, Runs: runs, Events: events, Messages: r.shownMessages(), Rounds: rounds, Facts: taskFacts(c, r)}
 	}
 	if len(c.undetermined) > 0 {
 		i.Blocked, i.BlockedReason = true, ptr(reasonHistory)
@@ -1981,7 +2009,7 @@ func (s *Service) entry(c card) (board.Item, board.Detail) {
 	case i.Stage == "staging" && i.ProductionPRURL != nil:
 		i.OwnerAction = ptr("approve_production")
 	}
-	i.NeedsOwner = i.OwnerAction != nil || c.suggestBy != "" || len(c.undetermined) > 0
+	i.NeedsOwner = i.OwnerAction != nil || i.OwnerTurn || c.suggestBy != "" || len(c.undetermined) > 0
 	// Classify strictly from recorded dispatcher/runner facts (never agent prose or repo text).
 	var recordedReason, fk, provider string
 	hasProblems := false
@@ -2029,7 +2057,7 @@ func (s *Service) entry(c card) (board.Item, board.Detail) {
 		i.WorkStatus = status
 	}
 	slices.SortStableFunc(events, func(a, b board.Event) int { return a.At.Compare(b.At) })
-	return i, board.Detail{Item: i, Body: c.issue.Body, Runs: runs, Events: events, Plan: s.planView(c, r, runs), Messages: r.shownMessages(), Facts: taskFacts(c, r)}
+	return i, board.Detail{Item: i, Body: c.issue.Body, Runs: runs, Events: events, Plan: s.planView(c, r, runs), Messages: r.shownMessages(), Rounds: rounds, Facts: taskFacts(c, r)}
 }
 
 // refreshItem republishes one item right after a write, so the board and the

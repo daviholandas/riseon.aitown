@@ -107,8 +107,8 @@ func (s *Service) pendingBatches() (out []messageBatch, pausing []string) {
 			}
 		}
 		if changed {
-			if ended {
-				r.Return = ""
+			if ended && r.returnKind() != returnKindOwner {
+				r.Return, r.ReturnIntent = "", nil
 			}
 			if s.save() != nil {
 				return nil, nil

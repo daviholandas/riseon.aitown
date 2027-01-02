@@ -69,17 +69,19 @@ type telegramChoice struct {
 }
 
 type telegramConfirmation struct {
-	expires time.Time
-	update  int64
-	create  *createItemRequest
-	connect string
-	repo    string
-	number  int
-	to      string
-	from    string
-	digest  string
-	message *board.Message // /orientar (messages_telegram.go)
-	cancel  string         // the choice of the Cancel button
+	expires      time.Time
+	update       int64
+	create       *createItemRequest
+	connect      string
+	repo         string
+	number       int
+	to           string
+	from         string
+	digest       string
+	returnReason string
+	keepCode     bool
+	message      *board.Message // /orientar (messages_telegram.go)
+	cancel       string         // the choice of the Cancel button
 }
 
 type telegramAPI struct {
@@ -264,6 +266,8 @@ func (a *telegramAPI) press(ctx context.Context, req telegramRequest, now time.T
 		return a.startPreparation(ctx, ch.args)
 	case "draft":
 		return a.draftPress(req, ch.args, now)
+	case "return_to":
+		return a.returnAskReason(ctx, ch.args, "", now)
 	}
 	return a.command(ctx, telegramRequest{Owner: req.Owner, Update: req.Update, Command: ch.command, Args: ch.args}, now)
 }
@@ -282,6 +286,8 @@ func (a *telegramAPI) answer(ctx context.Context, req telegramRequest, now time.
 			Args: ch.args + " " + text}, now)
 	case "draft":
 		return a.draftAnswer(ch.args, text, now)
+	case "return_reason":
+		return a.returnConfirm(ctx, ch.args, text, now)
 	}
 	return telegramWarn("Essa pergunta não vale mais")
 }
@@ -822,8 +828,12 @@ func (s *Service) telegramMoveCard(ctx context.Context, repo string, number int,
 var telegramPathToken = regexp.MustCompile(`[a-zA-Z0-9_./-]+`)
 
 func (s *Service) telegramSensitive(ctx context.Context, c card) bool {
+	return s.telegramSensitiveChecked(ctx, c, true)
+}
+
+func (s *Service) telegramSensitiveChecked(ctx context.Context, c card, includeBlocked bool) bool {
 	for _, label := range c.issue.Labels {
-		if strings.EqualFold(label.Name, "sensitive") || strings.EqualFold(label.Name, "blocked") {
+		if strings.EqualFold(label.Name, "sensitive") || (includeBlocked && strings.EqualFold(label.Name, "blocked")) {
 			return true
 		}
 	}
@@ -897,6 +907,8 @@ func (a *telegramAPI) confirm(ctx context.Context, p telegramConfirmation, now t
 		return telegramSay("✅", "Projeto conectado", tgview.Text(project.Repo))
 	case p.message != nil:
 		return s.confirmTelegramMessage(ctx, p, now)
+	case p.returnReason != "":
+		return s.confirmTelegramReturn(ctx, p)
 	default:
 		return s.confirmTelegramMove(ctx, p, now)
 	}

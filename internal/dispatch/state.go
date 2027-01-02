@@ -103,6 +103,13 @@ type record struct {
 	CoordinatorRefusals   int             `json:",omitempty"`
 	// Return is set while a message sends the item back: "adjust" or "scope" (messages_return.go).
 	Return string `json:",omitempty"`
+	// ReturnIntent is the durable intention of an owner return, scope change or adjustment (return.go).
+	ReturnIntent *returnIntent `json:",omitempty"`
+	// OwnerTurn holds the Lead after an owner return to Refinamento until POST .../refine.
+	OwnerTurn     bool        `json:",omitempty"`
+	RefineNote    string      `json:",omitempty"`
+	ReturnSummary string      `json:",omitempty"`
+	Rounds        []taskRound `json:",omitempty"`
 
 	// PullMergedAt is when GitHub says the pull request was merged.
 	PullMergedAt *time.Time `json:",omitempty"`

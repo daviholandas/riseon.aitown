@@ -45,7 +45,7 @@ func (s *Service) saveFailedWork(ctx context.Context, c card, r *record, ck chec
 	if base != x.Base {
 		return outside()
 	}
-	p, err := s.g.findPull(ctx, c.repo, r.branchName(c.issue.Number), base, s.cfg.AppBot)
+	p, err := s.findPull(ctx, c.repo, r.branchName(c.issue.Number), base, r.task())
 	if errors.Is(err, errUnsafePull) {
 		return outside()
 	}
