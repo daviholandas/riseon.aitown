@@ -1,0 +1,25 @@
+{
+  "role": "housekeeper",
+  "cause": "O serviço fica parado porque o reparo reinicia o contêiner antes de o volume existir.",
+  "evidence": [
+    {
+      "where": "nodes/bright/watchdog/check.go:1",
+      "detail": "O reparo não confere o volume antes de reiniciar."
+    },
+    {
+      "where": "log: volume not found",
+      "detail": "A mensagem se repete em cada reinício."
+    }
+  ],
+  "confidence": "medium",
+  "fix": "changed",
+  "fix_summary": "Conferir o volume antes de reiniciar o serviço.",
+  "owner_action": "Revise o pull request.",
+  "tests_run": [
+    {
+      "command": "go test ./nodes/bright/watchdog",
+      "passed": true,
+      "details": ""
+    }
+  ]
+}

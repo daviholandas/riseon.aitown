@@ -1,0 +1,135 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Housekeeper output",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "role",
+    "cause",
+    "evidence",
+    "confidence",
+    "fix",
+    "fix_summary",
+    "owner_action",
+    "tests_run"
+  ],
+  "properties": {
+    "role": {
+      "const": "housekeeper"
+    },
+    "cause": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 1500
+    },
+    "evidence": {
+      "type": "array",
+      "maxItems": 10,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "where",
+          "detail"
+        ],
+        "properties": {
+          "where": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 300
+          },
+          "detail": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 500
+          }
+        }
+      }
+    },
+    "confidence": {
+      "enum": [
+        "low",
+        "medium",
+        "high"
+      ]
+    },
+    "fix": {
+      "enum": [
+        "changed",
+        "owner_only",
+        "none"
+      ]
+    },
+    "fix_summary": {
+      "type": "string",
+      "maxLength": 1000
+    },
+    "owner_action": {
+      "type": "string",
+      "maxLength": 1000
+    },
+    "tests_run": {
+      "type": "array",
+      "maxItems": 20,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "command",
+          "passed",
+          "details"
+        ],
+        "properties": {
+          "command": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 300
+          },
+          "passed": {
+            "type": "boolean"
+          },
+          "details": {
+            "type": "string",
+            "maxLength": 500
+          }
+        }
+      }
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "fix": {
+            "const": "changed"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "fix_summary": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "fix": {
+            "const": "owner_only"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "owner_action": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      }
+    }
+  ]
+}

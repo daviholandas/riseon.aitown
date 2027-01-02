@@ -40,6 +40,8 @@
         - /etc/systemd/system/aitown-watchdog-report.timer
         - /etc/systemd/system/aitown-watchdog-egress.service
         - /var/lib/aitown-watchdog-report
+        # The directory stays: the dispatcher mounts it, and without the file its health is unknown.
+        - /var/lib/aitown-watchdog-health/health.json
       register: bright_watchdog_removed
 
     - name: Reload systemd after removing watchdog units

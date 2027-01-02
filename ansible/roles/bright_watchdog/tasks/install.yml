@@ -22,6 +22,15 @@
     group: root
     mode: "0700"
 
+- name: Create the directory of the health feed the dispatcher reads
+  ansible.builtin.file:
+    path: /var/lib/aitown-watchdog-health
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  when: bright_watchdog_profile == 'bright'
+
 - name: Create the reporter account without Docker membership
   ansible.builtin.user:
     name: aitown-watchdog-report

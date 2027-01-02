@@ -10,7 +10,7 @@ import (
 )
 
 func instructions(root string, role Role) (string, error) {
-	profile := map[Role]string{Lead: "architect-lead", Engineer: "engineer", Reviewer: "reviewer"}[role]
+	profile := map[Role]string{Lead: "architect-lead", Engineer: "engineer", Reviewer: "reviewer", Housekeeper: "housekeeper"}[role]
 	if profile == "" {
 		return "", fmt.Errorf("role profile unavailable: %s", role)
 	}

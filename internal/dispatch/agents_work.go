@@ -32,6 +32,8 @@ type agentWork struct {
 	Keep  bool `json:",omitempty"`
 	// Tries counts the failures of From in a row.
 	Tries int `json:",omitempty"`
+	// MemoryMB is the sandbox memory of this run, when the task was given more than the configured one.
+	MemoryMB int `json:",omitempty"`
 	// Failed lists the agents given up on for this work.
 	Failed    []AgentEntry `json:",omitempty"`
 	NotBefore time.Time    `json:",omitempty"`

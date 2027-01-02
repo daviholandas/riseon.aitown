@@ -160,6 +160,12 @@ export const api = {
     if (repo) query.set('repo', repo);
     return request('GET', `/api/v1/metrics?${query}`);
   },
+  getFactoryHealth() {
+    return request('GET', '/api/v1/health/factory');
+  },
+  investigate(fingerprint) {
+    return request('POST', '/api/v1/health/factory/investigate', { fingerprint });
+  },
   getProjects() {
     return request('GET', '/api/v1/projects');
   },

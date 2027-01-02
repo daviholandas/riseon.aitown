@@ -72,6 +72,8 @@ services:
     # it every role stays on Hermes.
     environment:
       DISPATCHER_AGENTS_SOCKET: /run/agent-runtime/runtime.sock
+      # The most memory the broker gives one sandbox: a run that ran out of memory may continue with more, up to it.
+      DISPATCHER_SANDBOX_MAX_MB: ${BROKER_MAX_MEMORY_MB:?set BROKER_MAX_MEMORY_MB}
     volumes:
       - agent-runtime-api:/run/agent-runtime
 

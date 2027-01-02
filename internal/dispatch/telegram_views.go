@@ -77,6 +77,8 @@ func (a *telegramAPI) view(ctx context.Context, name string, now time.Time) tele
 		return s.telegramBoard()
 	case kind == "agents":
 		return s.telegramAgents()
+	case kind == "health":
+		return s.telegramHealth(now)
 	case kind == "servers":
 		return s.telegramServers(ctx, now)
 	case kind == "projects":
@@ -321,6 +323,7 @@ func (s *Service) telegramHome(ctx context.Context, now time.Time) telegramReply
 		Add(tgview.Button{Label: "🤖 Agentes", View: "agents"}, tgview.Button{Label: "📊 Métricas", View: "metrics:today"}).
 		Add(tgview.Button{Label: "🖥️ Servidores", View: "servers"},
 			tgview.Button{Label: fmt.Sprintf("📦 Projetos (%d)", len(projects)), View: "projects"}).
+		Add(tgview.Button{Label: "🩺 Saúde da factory", View: "health"}).
 		Add(tgview.Button{Label: "➕ Nova tarefa", Style: tgview.Primary, View: "new"}).
 		Add(tgview.Button{Label: "🔄 Atualizar", View: "home"}, telegramURL("🌐 Painel web", s.cfg.Origin))
 	return telegramDocReply(d, keys)

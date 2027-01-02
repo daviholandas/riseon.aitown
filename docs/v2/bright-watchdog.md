@@ -24,7 +24,8 @@ Findings without an automatic repair alert after at least three consecutive bad 
 - When the Telegram commands overlay is enabled (`telegram/caller-key` present, `compose.telegram.yaml`), monitors and may restart `aitown-hermes-runner` (`hermes-runner`) just like `hermes`. **Always deploy the updated Cloudflare Worker before updating the Bright server**: the Worker rejects any report carrying an unknown target.
 - When the agents overlay is installed (`compose.agents.yaml`, and `compose.agy.yaml` for agy), monitors the agent runtime, the CLIs, their egress proxies and the pi gateway. The Worker needs to know these targets too, so deploy it before turning the agents on.
 - Repairs known failures with up to two attempts per issue, renewing the repair budget after 30 minutes of continuous observed health.
-- Under Docker filesystem disk pressure, prunes unused build cache older than 7 days and dangling images older than 7 days labeled `io.aitown.watchdog.disposable=true`. It never prunes volumes or forces image removal.
+- Under Docker filesystem disk pressure, the first attempt prunes unused build cache older than 7 days and dangling images older than 7 days labeled `io.aitown.watchdog.disposable=true`. If the disk is still full, the second attempt removes all unused build cache, which is rebuilt when needed. The disk is read again after each. It never prunes volumes or forces image removal.
+- Writes the [health feed](#health-feed) for the dispatcher.
 
 ### Handover (`WATCHDOG_PROFILE=handover`)
 - **Read-only observer.** Handover repairs **nothing** (structurally enforced in both finding constructors and `step()`, including disk — no prune). Every Docker command is read-only (`info`, `container ls`, `container inspect`). The Worker also rejects any Handover report with `attempts > 0`.
@@ -39,6 +40,17 @@ Findings without an automatic repair alert after at least three consecutive bad 
   - Production alerts are clearly marked (`PRODUÇÃO · <app>`); staging is marked (`staging · <app>`).
   - Applications removed from the deploy repository close their open problems silently without a false "solved" alarm storm.
   - Reports stay within 32 events and 8 KiB per packet, in strict sequence order across multiple reports.
+
+## Health feed
+
+The Bright profile tells the dispatcher what it found, so that stopped tasks can [continue by themselves](dispatcher.md#continuation-after-an-infrastructure-stop). It goes one way: the dispatcher never sends anything to the watchdog.
+
+- `/var/lib/aitown-watchdog-health/health.json` (directory `0755` root, file `0644`, replaced atomically on each check) is mounted read-only in the dispatcher at `/run/factory-health` (`DISPATCHER_HEALTH_DIR`). The directory exists also with the watchdog off.
+- It holds `version`, `at` and up to 50 `problems`: the open ones and those solved in the last 7 days. Each has `id` (`code:target`), `code`, `target`, `state` (`open` or `solved`), `since`, `solved_at`, `attempts`, `repairable`, `gave_up`, `last_repair` (`restart`, `prune`, `prune-all` or empty), `occurrences` over 7 days and `evidence`. The file is at most 256 KiB; evidence is dropped first when it would be larger.
+- A problem appears after a repair was tried or after three bad readings, and is `solved` after 30 seconds of health.
+- `evidence` is filled only for a container problem: the end of `docker logs` of that container alone, at most 8 KiB, without control characters and with recognized credentials replaced. It is still untrusted text that may try to steer whoever reads it.
+- A missing, invalid or older than 5 minutes file means **unknown**: never healthy, and never a reason to act. A paused watchdog writes nothing, so its feed goes stale. Failing to write the feed does not stop checks, repairs or the report.
+- The heartbeat to the Worker is unchanged and carries no logs.
 
 ## 1. Set up and update the Worker (always deploy Worker first)
 
@@ -110,7 +122,7 @@ The bot sends a message marked **TESTE** naming that server's origin. Use `sudo 
 
 - `sudo aitown-watchdog pause 45m` pauses checks (and repairs on Bright) for up to four hours while heartbeats continue. `sudo aitown-watchdog resume` ends the manual pause.
 - Both playbooks (`nodes/bright/ansible/playbook.yml` and `nodes/handover/ansible/playbook.yml`) acquire a separate `installer` pause lease before making changes and release it in `always:` even when a task fails. If Ansible loses access, the lease expires after 4 hours.
-- `sudo systemctl status aitown-watchdog-check.timer aitown-watchdog-report.timer` shows timer status. Inspect `/var/lib/aitown-watchdog/status.json` for the last check and pending events. No application logs, environment variables, or secrets are included in reports.
+- `sudo systemctl status aitown-watchdog-check.timer aitown-watchdog-report.timer` shows timer status. Inspect `/var/lib/aitown-watchdog/status.json` for the last check and pending events. No application logs, environment variables, or secrets are included in reports. Log tails exist only in the local [health feed](#health-feed) and in the root state.
 - To remove the watchdog from a server:
   1. First remove the origin from `WATCHDOG_ORIGINS` and `WATCHDOG_PROFILES` in `watchdog/worker/wrangler.toml`, set its `WATCHDOG_KEY_<ORIGIN>` to `null` in the encrypted secrets file (which makes `wrangler secret bulk` delete it, or delete it directly with `wrangler secret delete --name "$WATCHDOG_WORKER_NAME"`) and run `watchdog/worker/deploy.sh` (so stopping the timers does not alert as an outage).
   2. Set `bright_watchdog_enabled: false` (Bright) or `handover_watchdog_enabled: false` (Handover) and re-run that server's playbook. This stops the timers and removes the units, reporter account, egress rules, binary, and send key while preserving root history under `/var/lib/aitown-watchdog`.

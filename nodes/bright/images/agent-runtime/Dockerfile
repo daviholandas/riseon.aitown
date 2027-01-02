@@ -9,6 +9,7 @@ RUN go mod download
 COPY cmd/agent-runtime ./cmd/agent-runtime
 # The whole package tree: connectors, host client and sandbox adapter live under internal/agentrt.
 COPY internal/agentrt ./internal/agentrt
+COPY internal/redact ./internal/redact
 COPY factory/schemas ./factory/schemas
 RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -buildvcs=false -ldflags="-s -w" -o /out/agent-runtime ./cmd/agent-runtime
 

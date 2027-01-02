@@ -37,6 +37,7 @@ import { openCreateItemDialog } from './views/create-modal.js';
 import { renderDetailView } from './views/detail.js';
 import { renderLoginView } from './views/login.js';
 import { renderMetricsView } from './views/metrics.js';
+import { renderHealthView } from './views/health.js';
 import { renderOverviewView } from './views/overview.js';
 import { renderProjectsView } from './views/projects.js';
 
@@ -50,6 +51,7 @@ const reqSeq = {
   models: 0,
   clis: 0,
   metrics: 0,
+  health: 0,
   detail: 0,
   traces: {}, // traceKey -> seq
 };
@@ -212,6 +214,7 @@ function parseHash() {
   if (hash === 'agents') return { view: 'agents', repo: null, number: null };
   if (hash === 'projects') return { view: 'projects', repo: null, number: null };
   if (hash === 'metrics') return { view: 'metrics', repo: null, number: null };
+  if (hash === 'health') return { view: 'health', repo: null, number: null };
   const itemMatch = hash.match(/^item\/([^/]+\/[^/]+)\/(\d+)$/);
   if (itemMatch) {
     return {
@@ -229,6 +232,7 @@ function setHash(route) {
   else if (route.view === 'agents') next = '#agents';
   else if (route.view === 'projects') next = '#projects';
   else if (route.view === 'metrics') next = '#metrics';
+  else if (route.view === 'health') next = '#health';
   else if (route.view === 'detail' && route.repo && route.number != null) {
     const [owner, name] = route.repo.split('/');
     next = `#item/${encodeURIComponent(owner)}/${encodeURIComponent(name)}/${route.number}`;
@@ -778,6 +782,51 @@ async function loadMetrics(silent = false) {
   }
 }
 
+async function loadHealth(silent = false) {
+  const seq = ++reqSeq.health;
+  if (!silent) {
+    state.health.loading = true;
+    state.health.error = null;
+    notify();
+  }
+  try {
+    const data = await api.getFactoryHealth();
+    if (seq !== reqSeq.health) return;
+    state.health.data = data;
+    state.health.error = null;
+  } catch (err) {
+    if (seq !== reqSeq.health) return;
+    if (handleAuthError(err)) return;
+    state.health.error = err instanceof ApiError ? err.message : 'Erro ao carregar a saúde da factory.';
+  } finally {
+    if (seq === reqSeq.health) {
+      state.health.loading = false;
+      notify();
+    }
+  }
+}
+
+async function investigate(fingerprint) {
+  if (state.health.pending !== null) return;
+  state.health.pending = fingerprint;
+  notify({ userAction: true });
+  try {
+    const data = await api.investigate(fingerprint);
+    // An older load must not replace this newer answer.
+    reqSeq.health++;
+    state.health.data = data;
+    state.health.error = null;
+    showToast('Investigação na fila.', 'good');
+  } catch (err) {
+    if (handleAuthError(err)) return;
+    showToast(err instanceof ApiError ? err.message : 'Não foi possível pedir a investigação.', 'error');
+    void loadHealth(true);
+  } finally {
+    state.health.pending = null;
+    notify({ userAction: true });
+  }
+}
+
 async function loadDetail(repo, number, silent = false) {
   const seq = ++reqSeq.detail;
   const startApplySeq = applySeq;
@@ -828,6 +877,9 @@ async function refreshAll(silent = false) {
   if (state.route.view === 'metrics' || state.metrics.data) {
     tasks.push(loadMetrics(silent));
   }
+  if (state.route.view === 'health' || state.health.data) {
+    tasks.push(loadHealth(silent));
+  }
   if (state.route.view === 'detail' && state.route.repo && state.route.number != null) {
     tasks.push(loadDetail(state.route.repo, state.route.number, silent));
   }
@@ -835,6 +887,8 @@ async function refreshAll(silent = false) {
 }
 
 const actions = {
+  loadHealth,
+  investigate,
   navigate(view) {
     stopAllLivePolling();
     state.route = { view, repo: null, number: null };
@@ -845,6 +899,7 @@ const actions = {
     if (view === 'projects' && !state.availableProjects.data) loadAvailableProjects();
     if (view === 'projects' && !state.preparations.data) loadPreparations();
     if (view === 'metrics' && !state.metrics.data) loadMetrics();
+    if (view === 'health') loadHealth(Boolean(state.health.data));
     notify({ userAction: true });
   },
 
@@ -1625,6 +1680,7 @@ function renderNav() {
     { id: 'agents', label: 'Agentes', icon: 'agents', count: null },
     { id: 'projects', label: 'Projetos', icon: 'server', count: null },
     { id: 'metrics', label: 'Métricas', icon: 'metrics', count: null },
+    { id: 'health', label: 'Saúde', icon: 'shield', count: null },
   ];
 
   return el(
@@ -1829,6 +1885,8 @@ function renderAppNow() {
     main.appendChild(renderProjectsView(state, actions));
   } else if (state.route.view === 'metrics') {
     main.appendChild(renderMetricsView(state, actions));
+  } else if (state.route.view === 'health') {
+    main.appendChild(renderHealthView(state, actions));
   } else {
     main.appendChild(renderOverviewView(state, actions));
   }
@@ -1861,6 +1919,8 @@ async function boot() {
       stopAllLivePolling();
       if (next.view === 'metrics') {
         loadMetrics(Boolean(state.metrics.data));
+      } else if (next.view === 'health') {
+        loadHealth(Boolean(state.health.data));
       } else if (next.view === 'agents') {
         loadAgents(Boolean(state.agents.data));
         loadModels(Boolean(state.models.data));
@@ -1904,6 +1964,7 @@ async function boot() {
       extra.push(loadPreparations(false));
     }
     if (state.route.view === 'metrics') extra.push(loadMetrics(false));
+    if (state.route.view === 'health') extra.push(loadHealth(false));
     if (state.route.view === 'detail' && state.route.repo && state.route.number != null) {
       extra.push(loadCLIs(Boolean(state.clis.data)));
       extra.push(loadDetail(state.route.repo, state.route.number, false));

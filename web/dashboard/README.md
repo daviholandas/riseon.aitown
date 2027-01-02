@@ -27,6 +27,9 @@ Available `--scenario` values:
 - `traces`: detailed run history examples covering rejected format (`run.problems`), quota provider switch with `retry_at`, failed command with truncated output, timeout with stderr diagnostics, live polling run, old run (`available: false`), and trace endpoint error recovery.
 - `orchestration`: agent runtime enabled; items with a one-part plan, a five-part plan with two levels and warnings, a twenty-part plan, a failed part, a conflict while joining, a waiting part with its reason, long texts, and a no-plan item with messages in every delivery state.
 
+The factory health page (`#health`) has data in `default`, hostile texts in `malicious`, and an unknown state in `empty` and
+`error`.
+
 ## Automated tests
 
 ```sh

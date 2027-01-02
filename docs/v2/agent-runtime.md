@@ -99,4 +99,4 @@ The connector (`internal/agentrt/connector/pi`) runs `pi --mode rpc` ([ADR-0017]
 |---|---|
 | `quota`, `login`, `provider` | Changes the agent at once and tells the owner |
 | `agent` | Tries once more with the same agent, then changes |
-| `infra` | Does not change the agent: the Housekeeper acts |
+| `infra` | Does not change the agent: if the stop remains, the [Housekeeper](housekeeper.md) investigates |

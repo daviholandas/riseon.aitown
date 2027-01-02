@@ -59,10 +59,16 @@ type Config struct {
 	TaskTokenLimit    int64  `yaml:"task_token_limit,omitempty"`
 	RunTimeoutSeconds int    `yaml:"run_timeout_seconds,omitempty"`
 	RunMemoryMB       int    `yaml:"run_memory_mb,omitempty"`
-	FactoryCIRepo     string `yaml:"factory_ci_repo,omitempty"`
-	FactoryCISHA      string `yaml:"factory_ci_sha,omitempty"`
+	// SandboxMaxMB is what the broker gives one sandbox at most, and HealthDir holds the feed of the host
+	// watchdog. Both come from the environment of the node; without them nothing depends on them.
+	SandboxMaxMB  int    `yaml:"-"`
+	HealthDir     string `yaml:"-"`
+	FactoryCIRepo string `yaml:"factory_ci_repo,omitempty"`
+	FactoryCISHA  string `yaml:"factory_ci_sha,omitempty"`
 	// FactoryRepo is the repository of the factory itself. The App may reach it, but it is never a project.
 	FactoryRepo string `yaml:"factory_repo,omitempty"`
+	// Revision is the installed commit, when known.
+	Revision string `yaml:"-"`
 }
 
 type Service struct {
@@ -1207,6 +1213,8 @@ func (s *Service) Tick(ctx context.Context) {
 	}
 	s.publishView(finalCards, unreadable)
 	s.mu.Unlock()
+	// After every task had its chance to start: they come first.
+	s.tickHousekeeper(ctx)
 	if tickWake {
 		s.signalWake()
 	}
@@ -1270,6 +1278,9 @@ func (s *Service) cleanOrphanCheckouts() {
 		for _, id := range r.VanishedRuns {
 			keep[id] = true
 		}
+	}
+	if h := s.state.data.Housekeeper; h != nil && h.Run != nil {
+		keep[h.Run.ID] = true
 	}
 	if s.prepareStore != nil {
 		for id := range s.prepareStore.activeCheckoutIDs() {
@@ -1428,6 +1439,9 @@ func (s *Service) admits(prepActive, prepPrev int, reserve int64) bool {
 				}
 			}
 		}
+	}
+	if h := s.state.data.Housekeeper; h != nil && h.Run != nil && h.Run.Day != day {
+		carry += s.cfg.RunTokenReserve
 	}
 	b := s.state.data.Days[day]
 	if !s.agentMode() && (active >= s.cfg.Concurrent || b.Runs >= s.cfg.DailyRuns) {
@@ -1964,7 +1978,9 @@ func (s *Service) entry(c card) (board.Item, board.Detail) {
 	if recordedReason != "" || fk != "" || hasProblems {
 		st := problemState{
 			autoContinuePending: r != nil && i.Blocked && c.issue.State == "open" &&
-				!s.isProjectPausedLocked(c.repo) && r.isAutoContinueCandidate() && s.dispatcherSetBlocked(c),
+				!s.isProjectPausedLocked(c.repo) && s.continuationPending(r, utcNow()) && s.dispatcherSetBlocked(c),
+			autoContinueUsed:        r != nil && r.InfraAutoContinues >= infraAutoContinueMax,
+			autoContinueHeld:        r != nil && r.InfraHeld != "" && r.InfraHeld == r.lastRunID(),
 			formatCorrectionPending: r != nil && r.FormatCorrection != nil && r.Active == nil,
 		}
 		if !i.Blocked && i.Run != nil {
@@ -2169,6 +2185,9 @@ func (s *Service) routeRuns() {
 				s.routes.add(run.ID)
 			}
 		}
+	}
+	if h := s.state.data.Housekeeper; h != nil && h.Run != nil {
+		s.routes.add(h.Run.ID)
 	}
 	for _, r := range s.prepareStore.data.Records {
 		if r == nil {

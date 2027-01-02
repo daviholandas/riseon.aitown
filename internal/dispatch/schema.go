@@ -44,10 +44,11 @@ type roleSchema struct {
 
 var (
 	roleSchemaFiles = map[string]string{
-		"lead":     "architect-lead.schema.json",
-		"engineer": "engineer.schema.json",
-		"reviewer": "reviewer.schema.json",
-		"turn":     "lead-turn.schema.json",
+		"lead":          "architect-lead.schema.json",
+		"engineer":      "engineer.schema.json",
+		"reviewer":      "reviewer.schema.json",
+		"turn":          "lead-turn.schema.json",
+		roleHousekeeper: "housekeeper.schema.json",
 	}
 	loadedSchemasOnce sync.Once
 	loadedSchemas     map[string]*roleSchema
