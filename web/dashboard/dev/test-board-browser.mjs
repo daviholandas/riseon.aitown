@@ -24,15 +24,20 @@ async function press(key, { code = key, keyCode } = {}) {
   await browser.send('Input.dispatchKeyEvent', { type: 'keyUp', key, code, windowsVirtualKeyCode: keyCode, nativeVirtualKeyCode: keyCode });
 }
 
+let signedIn = false;
+
 async function openBoard(hash = '#board') {
   await browser.goto('about:blank');
   await browser.goto(`${baseUrl}/${hash}`);
-  await browser.waitFor(`document.querySelector('#login-password, #main-content .board-title')`);
-  if (await browser.evalJs(`Boolean(document.querySelector('#login-password'))`)) {
+  // The shell of the board is on screen before the answer 401, so its title does not tell that there is a session.
+  if (!signedIn) {
+    await browser.waitFor(`document.querySelector('#login-password')`);
     await browser.evalJs(`
       document.querySelector('#login-password').value = '${DEV_PASSWORD}';
       document.querySelector('form button[type="submit"]').click();
     `);
+    await browser.waitFor(`!document.querySelector('#login-password')`);
+    signedIn = true;
   }
   await browser.waitFor(`document.querySelector('#main-content .board-title')`);
 }
