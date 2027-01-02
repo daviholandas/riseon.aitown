@@ -73,15 +73,16 @@ so the dispatcher is created once with the runtime socket and no run recreates i
    remains after the reserve (768 MiB), the services that really run (3600 MiB without Telegram commands, 5136 MiB
    with them: `hermes` drops from 1536 to 1024 MiB and `hermes-runner` adds 2048 MiB), the sandbox pool and the
    fixed agent caps (agent-runtime 256, 64 per egress proxy in use, pi gateway 64), and derives from it `max_runs`
-   and the container limit of each CLI (`max_runs x run memory + 64 MiB`). With the defaults on a 4 vCPU / 16 GiB
+   and the container limit of each CLI (`max_runs x run memory + 64 MiB`). What the shares leave over goes to one
+   more run of the first CLIs that fit, in the order of the table. With the defaults on a 4 vCPU / 16 GiB
    node (15000 MiB):
 
    | Settings | claude | codex | pi | agy | Runs | Sandbox count |
    | --- | --- | --- | --- | --- | --- | --- |
-   | agents | 3 (1600 MiB) | 6 (1600 MiB) | 4 (1600 MiB) | — | 13 | 14 |
-   | agents + agy | 2 (1088 MiB) | 4 (1088 MiB) | 3 (1216 MiB) | 3 (1216 MiB) | 12 | 13 |
-   | agents + Telegram | 2 (1088 MiB) | 4 (1088 MiB) | 2 (832 MiB) | — | 8 | 9 |
-   | agents + Telegram + agy | 1 (576 MiB) | 3 (832 MiB) | 2 (832 MiB) | 2 (832 MiB) | 8 | 9 |
+   | agents | 3 (1600 MiB) | 7 (1856 MiB) | 4 (1600 MiB) | — | 14 | 15 |
+   | agents + agy | 3 (1600 MiB) | 4 (1088 MiB) | 3 (1216 MiB) | 2 (1088 MiB) | 12 | 13 |
+   | agents + Telegram | 3 (1600 MiB) | 4 (1088 MiB) | 2 (832 MiB) | — | 9 | 10 |
+   | agents + Telegram + agy | 2 (1088 MiB) | 3 (832 MiB) | 2 (832 MiB) | 1 (576 MiB) | 8 | 9 |
 
    The broker takes the pool as the limit of the sandboxes (`BROKER_MAX_TOTAL_MEMORY_MB`, also the per-sandbox
    maximum): the Lead opens as many sandboxes as fit and the broker answers 429 when one more does not. The

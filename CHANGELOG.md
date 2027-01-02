@@ -22,6 +22,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Filter on the way out:** the text of a review is cleaned of anything shaped like a secret, now also Google sign-in tokens, before it goes to GitHub.
 - **Run data is removed** from beside the login by `agent-host`, without touching the login.
 - **Check before approval:** an enabled, unapproved agy can be signed in to and checked, and still gets no work.
+- **Memory plan:** agy has 512 MiB per run, and what the equal shares leave over becomes one more run of the first CLIs that fit.
 - The egress allowlist of agy has the three hosts it was seen to need. The repository defaults stay off.
 
 ### Changed (Telegram messages and panel)

@@ -78,6 +78,20 @@
   loop_control:
     label: "{{ item }}"
 
+# Equal shares leave a remainder in each of them. In the order of the plan, a CLI whose run fits in what is left of
+# the whole pool gets one more.
+- name: Give what the shares left over to the first CLIs that can use it
+  ansible.builtin.set_fact:
+    bright_agent_runs: "{{ bright_agent_runs | combine({item: (bright_agent_runs[item] | int) + 1}) }}"
+    bright_agent_memory: >-
+      {{ bright_agent_memory | combine({item: (bright_agent_memory[item] | int) + (bright_agent_run_memory[item] | int)}) }}
+  when: >-
+    (bright_agent_memory_available | int) - (bright_agent_memory.values() | map('int') | sum)
+    >= (bright_agent_run_memory[item] | int)
+  loop: "{{ bright_agent_plan_clis }}"
+  loop_control:
+    label: "{{ item }}"
+
 - name: Sum the runs and the sandbox count of the broker
   ansible.builtin.set_fact:
     bright_agent_max_runs_total: "{{ bright_agent_runs.values() | map('int') | sum }}"

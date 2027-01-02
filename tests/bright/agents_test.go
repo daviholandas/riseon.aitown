@@ -580,7 +580,7 @@ func TestPiGatewayRoutesAreModelRoutesOnly(t *testing.T) {
 	}
 }
 
-// The memory plan: for a 4 vCPU / 16 GiB node (15000 MiB) the defaults give every CLI at least two runs, with and
+// The memory plan: for a 4 vCPU / 16 GiB node (15000 MiB) the defaults give every CLI at least one run, with and
 // without agy and Telegram; the constants agree with the Compose files, the service caps of the services that
 // really run (hermes 1536 MiB, or 1024 MiB plus hermes-runner 2048 MiB with Telegram), the CLI limits match
 // nodes/bright/.env.example and every cap plus the sandbox pool fits the node memory and its 2 GiB swap. A server
@@ -651,6 +651,15 @@ func TestAgentMemoryPlanFitsTheNode(t *testing.T) {
 			out.runs[cli] = n
 			out.memory[cli] = n*runMemory[cli] + vars.Overhead
 			out.total += n
+			available -= out.memory[cli]
+		}
+		for _, cli := range clis {
+			if available >= runMemory[cli] {
+				out.runs[cli]++
+				out.memory[cli] += runMemory[cli]
+				out.total++
+				available -= runMemory[cli]
+			}
 		}
 		out.concurrent = out.total + vars.HermesRoles
 		return out, required - available, nil
@@ -667,17 +676,17 @@ func TestAgentMemoryPlanFitsTheNode(t *testing.T) {
 		wantTotal     int
 	}{
 		{name: "agents", agy: false, telegram: false,
-			wantRuns:   map[string]int{"claude": 3, "codex": 6, "pi": 4},
-			wantMemory: map[string]int{"claude": 1600, "codex": 1600, "pi": 1600}, wantTotal: 13},
+			wantRuns:   map[string]int{"claude": 3, "codex": 7, "pi": 4},
+			wantMemory: map[string]int{"claude": 1600, "codex": 1856, "pi": 1600}, wantTotal: 14},
 		{name: "agents+agy", agy: true, telegram: false,
-			wantRuns:   map[string]int{"claude": 2, "codex": 4, "pi": 3, "agy": 3},
-			wantMemory: map[string]int{"claude": 1088, "codex": 1088, "pi": 1216, "agy": 1216}, wantTotal: 12},
+			wantRuns:   map[string]int{"claude": 3, "codex": 4, "pi": 3, "agy": 2},
+			wantMemory: map[string]int{"claude": 1600, "codex": 1088, "pi": 1216, "agy": 1088}, wantTotal: 12},
 		{name: "agents+telegram", agy: false, telegram: true,
-			wantRuns:   map[string]int{"claude": 2, "codex": 4, "pi": 2},
-			wantMemory: map[string]int{"claude": 1088, "codex": 1088, "pi": 832}, wantTotal: 8},
+			wantRuns:   map[string]int{"claude": 3, "codex": 4, "pi": 2},
+			wantMemory: map[string]int{"claude": 1600, "codex": 1088, "pi": 832}, wantTotal: 9},
 		{name: "agents+telegram+agy", agy: true, telegram: true,
-			wantRuns:   map[string]int{"claude": 1, "codex": 3, "pi": 2, "agy": 2},
-			wantMemory: map[string]int{"claude": 576, "codex": 832, "pi": 832, "agy": 832}, wantTotal: 8},
+			wantRuns:   map[string]int{"claude": 2, "codex": 3, "pi": 2, "agy": 1},
+			wantMemory: map[string]int{"claude": 1088, "codex": 832, "pi": 832, "agy": 576}, wantTotal: 8},
 	} {
 		res, _, err := plan(15000, vars.SandboxDefault, vars.RunMemoryDefault, tc.agy, tc.telegram)
 		if err != nil {
