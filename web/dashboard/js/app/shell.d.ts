@@ -270,7 +270,18 @@ export interface BoardData {
   notifications?: unknown;
 }
 
+export interface HealthRow {
+  fingerprint: string; title: string; detail?: string; action?: string; pull_url?: string; pull_closed?: boolean;
+  since?: string; at?: string; repair_text?: string; investigation?: string; status?: string; open?: boolean;
+  failure?: string; not_published?: string; can_investigate?: boolean; tasks?: { repo: string; number: number }[];
+  diagnosis?: { confidence?: string; cause?: string; fix_summary?: string; fix?: string; owner_action?: string; evidence?: { where: string; detail: string }[] };
+}
+export interface HealthData {
+  feed_known: boolean; open?: HealthRow[]; waiting?: HealthRow[]; cases?: HealthRow[]; repaired?: HealthRow[];
+  solved_alone_30d?: number | null; solved_since?: string; investigator?: { available?: boolean; used_today?: number; per_day?: number; reason?: string };
+}
 export const state: {
+  health: { data: HealthData | null; loading: boolean; error: string | null; pending: string | null };
   auth: 'checking' | 'unauthenticated' | 'authenticated';
   theme: 'light' | 'dark';
   route: { view: View; repo: string | null; number: number | null; section?: TaskSection | null };
@@ -322,6 +333,8 @@ export interface Filters {
 }
 
 export const actions: {
+  loadHealth(silent?: boolean): Promise<void>;
+  investigate(fingerprint: string): Promise<void>;
   navigate(view: View): void;
   openFactory(): void;
   openCreateModal(): void;

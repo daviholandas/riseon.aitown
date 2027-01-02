@@ -1,1 +1,8 @@
-/* Saúde da Factory. */
+.health-section h2 { margin: 0 0 12px; font-size: 16px; }
+.health-row { display: block; margin-top: 8px; padding: 12px; overflow-wrap: anywhere; }
+.health-row h3 { margin: 0; font-size: 14px; }
+.health-row p, .health-section > p, .health-note { margin: 8px 0 0; font-size: 12px; overflow-wrap: anywhere; }
+.health-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 8px; }
+.health-facts { font-size: 12px; }
+.health-facts dt { font-weight: 700; }
+.health-facts dd { margin: 0 0 8px; white-space: pre-wrap; }

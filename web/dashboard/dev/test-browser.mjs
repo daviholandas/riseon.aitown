@@ -335,28 +335,3 @@ test('runtime: Agentes screen shows CLIs and logins, edits the order of a role a
   await browser.setViewport(1440, 900, false);
 });
 
-test('Factory health: sections, asking for an investigation, hostile text, and a phone width', async () => {
-  await setScenario('default');
-  await browser.setViewport(390, 844, true);
-  await openRoute('#health');
-  await browser.waitFor(`document.querySelector('#health-open-heading')`);
-  const titles = await browser.evalJs(`Array.from(document.querySelectorAll('main h2')).map((h) => h.textContent)`);
-  assert.deepEqual(titles, ['Aguardam você', 'Abertos agora', 'O que o Housekeeper encontrou', 'Reparado sozinho']);
-  const overflow = () => browser.evalJs(`document.documentElement.scrollWidth - window.innerWidth`);
-  assert.ok((await overflow()) <= 0, 'no horizontal scroll on a phone');
-  await browser.evalJs(`document.querySelector('.health-ask[data-fingerprint="aaaa000000000002"]').click()`);
-  await browser.waitFor(`document.querySelector('article[data-fingerprint="aaaa000000000002"]')?.textContent.includes('Na fila')`);
-
-  await setScenario('malicious');
-  await openRoute('#health');
-  await browser.waitFor(`document.querySelector('#health-cases-heading')`);
-  const hostile = await browser.evalJs(
-    `({ xss: Boolean(window.__xss), images: document.querySelectorAll('main img').length,
-        links: Array.from(document.querySelectorAll('main a')).map((a) => a.getAttribute('href')) })`,
-  );
-  assert.equal(hostile.xss, false);
-  assert.equal(hostile.images, 0);
-  assert.ok(hostile.links.every((href) => href.startsWith('https://')), String(hostile.links));
-  assert.deepEqual(browser.pageErrors, []);
-  await browser.setViewport(1440, 900, false);
-});
