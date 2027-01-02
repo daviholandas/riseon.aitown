@@ -16,7 +16,7 @@ var (
 	traceBearerRE     = regexp.MustCompile(`(?i)\b(bearer\s+)[A-Za-z0-9._~+/=-]{16,}`)
 	traceEnvKVRE      = regexp.MustCompile(`(?i)(^|[^A-Za-z0-9])([A-Za-z0-9_-]*(?:_|-|\b)(?:key|token|secret|password|passwd)["']?\s*[:=]\s*)(?:"[^"\n]*"|'[^'\n]*'|[^\s"',;}\]()]+)`)
 	traceJWTRE        = regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]*`)
-	traceKnownTokRE   = regexp.MustCompile(`\b(?:sk-ant-[A-Za-z0-9_-]{12,}|sk-(?:proj-|svcacct-|admin-)?[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|AKIA[0-9A-Z]{16}|xox[baprs]-[A-Za-z0-9-]{10,}|AIza[0-9A-Za-z_-]{30,}|hf_[A-Za-z0-9]{20,}|glpat-[A-Za-z0-9_-]{20,}|npm_[A-Za-z0-9]{20,}|\d{8,12}:AA[A-Za-z0-9_-]{25,})`)
+	traceKnownTokRE   = regexp.MustCompile(`\b(?:sk-ant-[A-Za-z0-9_-]{12,}|sk-(?:proj-|svcacct-|admin-)?[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|AKIA[0-9A-Z]{16}|xox[baprs]-[A-Za-z0-9-]{10,}|ya29\.[A-Za-z0-9_.-]{20,}|1//0[A-Za-z0-9_-]{30,}|AIza[0-9A-Za-z_-]{30,}|hf_[A-Za-z0-9]{20,}|glpat-[A-Za-z0-9_-]{20,}|npm_[A-Za-z0-9]{20,}|\d{8,12}:AA[A-Za-z0-9_-]{25,})`)
 )
 
 func redactTraceSecrets(text string) string {

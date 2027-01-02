@@ -62,7 +62,7 @@ so the dispatcher is created once with the runtime socket and no run recreates i
    #   claude: 512
    #   codex: 256
    #   pi: 384
-   #   agy: 384
+   #   agy: 512
    # Optional: the runtime ends a run without output after this long (10m by default) or one that repeats itself
    # this often (6 by default). Passed only when set.
    # bright_agent_silence: 10m

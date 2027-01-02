@@ -1721,9 +1721,11 @@ func (s *Service) review(ctx context.Context, c card, r *record, output roleOutp
 		}
 	}
 	if !found {
-		body := marker + "\nFactory review: " + decision + "\n\n" + output.summary + "\n\n" + output.findings
+		// GitHub may be public, and the Reviewer runs beside a login: nothing shaped like a secret leaves here.
+		head := marker + "\nFactory review: " + decision + "\n\n" + redactTraceSecrets(output.summary)
+		body := head + "\n\n" + redactTraceSecrets(output.findings)
 		if len(body) > 60<<10 {
-			body = marker + "\nFactory review: " + decision + "\n\n" + output.summary
+			body = head
 		}
 		if err = s.g.call(ctx, c.repo, "POST", pullPath(p.Number)+"/reviews", map[string]string{"event": "COMMENT", "commit_id": p.Head.SHA, "body": body}, nil); err != nil {
 			return err

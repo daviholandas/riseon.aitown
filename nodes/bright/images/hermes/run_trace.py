@@ -77,6 +77,7 @@ _KNOWN_TOKEN_RE = re.compile(
     r"|github_pat_[A-Za-z0-9_]{20,}"
     r"|AKIA[0-9A-Z]{16}"
     r"|xox[baprs]-[A-Za-z0-9-]{10,}"
+    r"|ya29\.[A-Za-z0-9_.-]{20,}|1//0[A-Za-z0-9_-]{30,}"
     r"|AIza[0-9A-Za-z_-]{30,}"
     r"|hf_[A-Za-z0-9]{20,}"
     r"|glpat-[A-Za-z0-9_-]{20,}"

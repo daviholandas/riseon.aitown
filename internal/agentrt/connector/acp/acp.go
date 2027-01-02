@@ -374,8 +374,8 @@ func (s *session) endForeign(callID, name string) {
 		t.err, t.ended = failure, true
 	}
 	s.mu.Unlock()
+	s.proc.Kill() // First: nothing may delay it.
 	s.emit(agentrt.Event{Kind: agentrt.EventRefused, CallID: callID, Tool: name, Text: failure.Message})
-	s.proc.Kill()
 	if open {
 		close(t.done)
 	}

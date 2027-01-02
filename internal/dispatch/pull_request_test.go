@@ -13,6 +13,23 @@ import (
 	"github.com/daviholandas/riseon.aitown/internal/board"
 )
 
+func TestReviewOnGitHubHasNoSecret(t *testing.T) {
+	// The Reviewer runs beside its own login, so its text is filtered before it leaves the factory.
+	access, refresh := "ya"+"29."+strings.Repeat("aB3-", 12), "1/"+"/0"+strings.Repeat("xY_9", 12)
+	f := newFixture(t)
+	ready(f, "bug", testOwner)
+	f.f.checksPass, f.worker.reviewApproves = true, true
+	f.worker.reviewSummary = "Looks good. " + access + " and " + refresh
+	f.until(t, func() bool { return f.current("pull-request") })
+	if len(f.f.reviews) != 1 {
+		t.Fatalf("reviews = %d", len(f.f.reviews))
+	}
+	body := f.f.reviews[0].Body
+	if strings.Contains(body, access[5:]) || strings.Contains(body, refresh[4:]) || !strings.Contains(body, "Looks good. [REDACTED] and [REDACTED]") {
+		t.Fatalf("review published as %q", body)
+	}
+}
+
 func TestDraftPullRequestLifecycleAndFallback(t *testing.T) {
 	t.Run("opens draft, promotes after CI and approval, reverts to draft on rejection or failing CI", func(t *testing.T) {
 		f := newFixture(t)
