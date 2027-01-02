@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
@@ -50,6 +51,7 @@ type episode struct {
 	Warned       bool
 	Code         string
 	Target       string
+	Repairable   bool
 }
 
 type budget struct {
@@ -73,6 +75,7 @@ type state struct {
 	RootDiskLow    bool
 	DockerDiskLow  bool
 	DeployerLastOK time.Time
+	Incidents      map[string]*incident // the history behind the health feed (health.go)
 	noRepair       bool
 }
 
@@ -94,6 +97,15 @@ func readJSON(path string, dst any) error {
 }
 
 func writeJSON(path string, value any, mode os.FileMode) error {
+	var body bytes.Buffer
+	if err := json.NewEncoder(&body).Encode(value); err != nil {
+		return err
+	}
+	return writeFile(path, body.Bytes(), mode)
+}
+
+// writeFile replaces path atomically.
+func writeFile(path string, body []byte, mode os.FileMode) error {
 	dir := filepath.Dir(path)
 	f, err := os.CreateTemp(dir, ".watchdog-")
 	if err != nil {
@@ -101,7 +113,7 @@ func writeJSON(path string, value any, mode os.FileMode) error {
 	}
 	defer os.Remove(f.Name())
 	defer f.Close()
-	if err := json.NewEncoder(f).Encode(value); err != nil {
+	if _, err := f.Write(body); err != nil {
 		return err
 	}
 	if err := f.Chmod(mode); err != nil {
@@ -255,6 +267,7 @@ func (s *state) step(key string, now time.Time, observe func() finding, save fun
 	}
 	p.BadReads++
 	p.Code, p.Target = f.Code, f.Target
+	p.Repairable = p.Repairable || f.Fix != nil
 	s.Problems[key] = p
 	if f.Fix == nil && (p.BadReads < 3 || now.Sub(p.BadSince) < alertDelay) {
 		return nil
