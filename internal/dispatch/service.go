@@ -23,6 +23,7 @@ import (
 
 	"github.com/daviholandas/riseon.aitown/internal/board"
 	"github.com/daviholandas/riseon.aitown/internal/fsx"
+	"github.com/daviholandas/riseon.aitown/internal/store"
 )
 
 type Project struct {
@@ -320,6 +321,9 @@ func (s *Service) save() error {
 			s.fatal = errors.New("could not persist dispatcher state")
 		}
 	}
+	if s.fatal != nil {
+		s.state.events, s.state.versions = nil, nil
+	}
 	return s.fatal
 }
 func (s *Service) record(repo string, n int) *record {
@@ -434,6 +438,7 @@ type card struct {
 	sensitiveEntry timelineEntry
 	history        []board.StageChange
 	blocks         []board.TimeSpan
+	stageMoves     []stageMove
 }
 
 type cachedTimeline struct {
@@ -491,7 +496,7 @@ func (s *Service) buildCard(ctx context.Context, repo string, i issue, passive, 
 	c.accepted, c.suggestBy, c.tampers = a.accepted, a.suggestBy, a.tampers
 	c.stageEntry, c.sensitiveEntry = a.stageEntry, a.sensitiveEntry
 	c.blockedLifted, c.liftIndex = a.blockedLifted, a.liftIndex
-	c.history, c.blocks = a.history, a.blocks
+	c.history, c.blocks, c.stageMoves = a.history, a.blocks, a.stageMoves
 	c.undetermined = a.undetermined
 	var historyAck []string
 	if len(c.undetermined) > 0 {
@@ -572,8 +577,9 @@ type audit struct {
 	blockedLifted  bool
 	liftIndex      int
 	// history and blocks are the trusted stage changes and blocks, for the metrics.
-	history []board.StageChange
-	blocks  []board.TimeSpan
+	history    []board.StageChange
+	blocks     []board.TimeSpan
+	stageMoves []stageMove
 }
 
 // unackedTampers returns the reliefs the owner has not acknowledged.
@@ -612,6 +618,7 @@ func (s *Service) audit(i issue, timeline []timelineEntry) audit {
 	var a audit
 	seen := map[string]bool{}
 	counts := map[string]int{}
+	lastStage := ""
 	for index, e := range timeline {
 		if e.Event != "labeled" && e.Event != "unlabeled" {
 			continue
@@ -662,6 +669,14 @@ func (s *Service) audit(i issue, timeline []timelineEntry) audit {
 		if trusted {
 			if group == "stage" && (added || a.state.stage != next.stage) {
 				a.stageEntry = e
+				if added && next.stage != "" {
+					if lastStage != "" && lastStage != next.stage && !s.app(e.Actor.Login) {
+						a.stageMoves = append(a.stageMoves, stageMove{
+							key: eventKey, actor: e.Actor.Login, at: e.Created.UTC(), from: lastStage, to: next.stage,
+						})
+					}
+					lastStage = next.stage
+				}
 				if n := len(a.history); n == 0 || a.history[n-1].Stage != next.stage {
 					a.history = append(a.history, board.StageChange{Stage: next.stage, At: e.Created.UTC(), ByOwner: s.owner(e.Actor.Login)})
 				}
@@ -928,6 +943,24 @@ func (s *Service) labels(ctx context.Context, c card, to string, add, remove []s
 	if to != "" {
 		slog.Info("item moved", "repo", c.repo, "issue", c.issue.Number, "stage", to)
 	}
+	changed := false
+	if to != "" && to != c.item.Stage {
+		s.tellLocked(ctx, store.Event{Task: key(c.repo, c.issue.Number), Kind: "moved", From: c.item.Stage, To: to})
+		changed = true
+	}
+	if slices.Contains(remove, "blocked") && c.item.Blocked {
+		reason := ""
+		if rec := s.state.data.Items[key(c.repo, c.issue.Number)]; rec != nil {
+			reason = rec.BlockedReason
+		}
+		s.tellLocked(ctx, store.Event{Task: key(c.repo, c.issue.Number), Kind: "unblocked", Reason: reason})
+		changed = true
+	}
+	if changed {
+		if err := s.save(); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 
@@ -1082,7 +1115,7 @@ func (s *Service) Tick(ctx context.Context) {
 			hasKeptCheckout := rec != nil && rec.FormatCorrection != nil && rec.FormatCorrection.CheckoutID != ""
 			if rec != nil && (rec.busy() || hasKeptCheckout) {
 				s.phaseWake = false
-				if err := s.vanish(rec); err != nil {
+				if err := s.vanish(m.k, rec); err != nil {
 					s.phaseWake = false
 					s.mu.Unlock()
 					return
@@ -1225,7 +1258,7 @@ const vanishedText = "A issue saiu da lista monitorada. Foi solicitada a parada 
 
 // vanish ends the run of an issue that is no longer listed. The runner is asked
 // to stop without letting a failure here block the tick: the slot must be freed.
-func (s *Service) vanish(r *record) error {
+func (s *Service) vanish(k string, r *record) error {
 	for _, unit := range r.units() {
 		x := unit.Active
 		if x == nil {
@@ -1237,6 +1270,14 @@ func (s *Service) vanish(r *record) error {
 			r.VanishedRuns = append(r.VanishedRuns, x.SourceCheckoutID)
 		}
 		run.State, run.FinishedAt, run.Error = "stopped", ptr(utcNow()), ptr(vanishedText)
+		s.tellLocked(context.Background(), store.Event{
+			Task:   k,
+			Actor:  actorFactory,
+			Source: sourceFactory,
+			Kind:   "run_finished",
+			Reason: vanishedText,
+			Detail: runEventDetail(*run),
+		})
 		s.clearStalledRunLocked(x.ID)
 		unit.Active = nil
 		r.Vanished = utcNow()
@@ -1634,6 +1675,15 @@ func (s *Service) startRun(ctx context.Context, c card, r *record, role, reviewK
 		s.tracePhase(id, "info", "Correção automática do formato da resposta")
 	}
 	slog.Info("run started", "repo", c.repo, "issue", c.issue.Number, "run_id", id, "role", role, "attempt", attempt)
+	started := r.Runs[len(r.Runs)-1]
+	s.tellLocked(ctx, store.Event{
+		Task:   key(c.repo, c.issue.Number),
+		Actor:  actorFactory,
+		Source: sourceFactory,
+		Kind:   "run_started",
+		Detail: runEventDetail(started),
+	})
+	s.keepVersionLocked(withOrigin(ctx, actorFactory, sourceFactory), c.repo, c.issue, contentVersion(c.issue))
 	if err := s.save(); err != nil {
 		return err
 	}
@@ -1684,8 +1734,12 @@ func (s *Service) block(ctx context.Context, c card, r *record, reason string) e
 	if r.parent != nil {
 		return s.unitBlock(ctx, c, r, reason)
 	}
+	alreadyPending := r.BlockPending
 	r.BlockedReason = reason
 	r.BlockPending = true
+	if !alreadyPending {
+		s.tellLocked(ctx, store.Event{Task: key(c.repo, c.issue.Number), Kind: "blocked", Reason: reason})
+	}
 	if err := s.save(); err != nil {
 		return err
 	}
@@ -1707,6 +1761,7 @@ func (s *Service) finish(ctx context.Context, c card, r *record, state, reason s
 func (s *Service) finishRun(ctx context.Context, c card, r *record, state, reason string, block, keepCheckout bool) error {
 	x := r.Active
 	run := &r.Runs[len(r.Runs)-1]
+	wasBlockPending := r.BlockPending
 	run.State = state
 	run.FinishedAt = ptr(utcNow())
 	if reason != "" {
@@ -1746,6 +1801,23 @@ func (s *Service) finishRun(ctx context.Context, c card, r *record, state, reaso
 	r.Active = nil
 	r.HaltReason = ""
 	r.HaltWithoutBlock = false
+	s.tellLocked(ctx, store.Event{
+		Task:   key(c.repo, c.issue.Number),
+		Actor:  actorFactory,
+		Source: sourceFactory,
+		Kind:   "run_finished",
+		Reason: reason,
+		Detail: runEventDetail(*run),
+	})
+	if r.parent == nil && r.BlockPending && !wasBlockPending {
+		s.tellLocked(ctx, store.Event{
+			Task:   key(c.repo, c.issue.Number),
+			Actor:  actorFactory,
+			Source: sourceFactory,
+			Kind:   "blocked",
+			Reason: r.BlockedReason,
+		})
+	}
 	if err := s.save(); err != nil {
 		return err
 	}

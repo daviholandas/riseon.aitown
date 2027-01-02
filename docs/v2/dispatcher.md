@@ -337,3 +337,13 @@ The **Agentes** screen shows each CLI (version, login, how to renew it with a co
 - `PUT /api/v1/clis/roles/{role}` with `{"entries": [{"cli","provider","model","good_at":[...]}], "version": N}`, and `DELETE` with `{"version": N}` to restore the default. Omitting `good_at` on an entry keeps the saved labels for that same entry; sending `[]` clears them. HTTP 409 on a stale version. With the runtime, `PUT` and `DELETE /api/v1/models/{role}` answer 409.
 - `POST /api/v1/clis/roles/{role}/test` with `{"entry": {...}}`: `POST /clis/{cli}/check` on the runtime, or the model test of Hermes.
 - Each run of an item has `cli`, `took_over_from`, `takeover_reason`, `next_step`, `work_note` and `queue_note`.
+
+## History and versions
+
+The dispatcher records changes to tasks and factory settings in the SQLite database (`factory.db`) in the same transaction as each state update. Task history tracks actor (`owner`, `factory`, `lead` or `github:<login>`), source (`dashboard`, `telegram`, `github` or `factory`), kind, stage transitions, reasons and safe JSON details (never credentials or message text). Settings history tracks project connections, pauses, resumes, disconnections, agent and model changes, and preparation starts and cancellations.
+
+All read routes require the owner session cookie:
+
+- `GET /api/v1/items/{owner}/{repo}/{number}/history?before=<id>`: returns up to 50 task events newest first as `{"events": [...], "next": <id or 0>}`. Pass `next` as `before` to read the next page; `0` means no older events remain. Returns HTTP 404 for unknown projects or invalid issue numbers, and HTTP 400 for an invalid `before` parameter.
+- `GET /api/v1/history?before=<id>`: returns up to 50 factory settings events newest first with the same pagination shape.
+- `GET /api/v1/items/{owner}/{repo}/{number}/versions`: returns the last 20 kept snapshots (`title`, `body`, `digest`, `actor`, `source`, `at`, `number`) of the task text as `{"versions": [...]}`. Versions are captured when the owner approves, when the Lead publishes a specification and when a run starts; unchanged texts are ignored. Returns HTTP 404 for unknown projects or invalid issue numbers.

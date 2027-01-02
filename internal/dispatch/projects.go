@@ -380,8 +380,8 @@ func (ps *projectStore) rebuildIndexLocked() {
 	ps.byRepo = idx
 }
 
-func (ps *projectStore) saveLocked() error {
-	return saveDocument(ps.db, projectsDocument, ps.data)
+func (ps *projectStore) saveLocked(events ...store.Event) error {
+	return saveDocument(ps.db, projectsDocument, ps.data, events...)
 }
 
 func (ps *projectStore) list() []StoredProject {
@@ -405,7 +405,7 @@ func (ps *projectStore) isPaused(repo string) bool {
 	return ps.byRepo[strings.ToLower(repo)].Paused
 }
 
-func (ps *projectStore) add(sp StoredProject) error {
+func (ps *projectStore) add(sp StoredProject, events ...store.Event) error {
 	ps.mu.Lock()
 	defer ps.mu.Unlock()
 	if _, exists := ps.byRepo[sp.Repo]; exists {
@@ -416,7 +416,7 @@ func (ps *projectStore) add(sp StoredProject) error {
 	now := utcNow()
 	ps.data.Projects = append(ps.data.Projects, sp)
 	ps.data.UpdatedAt = now
-	if err := ps.saveLocked(); err != nil {
+	if err := ps.saveLocked(events...); err != nil {
 		ps.data.Projects = prev
 		ps.data.UpdatedAt = prevTime
 		return err
@@ -425,7 +425,7 @@ func (ps *projectStore) add(sp StoredProject) error {
 	return nil
 }
 
-func (ps *projectStore) setPaused(repo string, paused bool) (StoredProject, bool, error) {
+func (ps *projectStore) setPaused(repo string, paused bool, events ...store.Event) (StoredProject, bool, error) {
 	repo = strings.ToLower(repo)
 	ps.mu.Lock()
 	defer ps.mu.Unlock()
@@ -449,7 +449,7 @@ func (ps *projectStore) setPaused(repo string, paused bool) (StoredProject, bool
 	cur.UpdatedAt = now
 	ps.data.Projects[idx] = cur
 	ps.data.UpdatedAt = now
-	if err := ps.saveLocked(); err != nil {
+	if err := ps.saveLocked(events...); err != nil {
 		ps.data.Projects[idx] = prev
 		ps.data.UpdatedAt = prevTime
 		return StoredProject{}, false, err
@@ -458,7 +458,7 @@ func (ps *projectStore) setPaused(repo string, paused bool) (StoredProject, bool
 	return cur, true, nil
 }
 
-func (ps *projectStore) remove(repo string) (StoredProject, error) {
+func (ps *projectStore) remove(repo string, events ...store.Event) (StoredProject, error) {
 	repo = strings.ToLower(repo)
 	ps.mu.Lock()
 	defer ps.mu.Unlock()
@@ -471,7 +471,7 @@ func (ps *projectStore) remove(repo string) (StoredProject, error) {
 	prevTime := ps.data.UpdatedAt
 	ps.data.Projects = slices.Delete(slices.Clone(ps.data.Projects), idx, idx+1)
 	ps.data.UpdatedAt = utcNow()
-	if err := ps.saveLocked(); err != nil {
+	if err := ps.saveLocked(events...); err != nil {
 		ps.data.Projects = prev
 		ps.data.UpdatedAt = prevTime
 		return StoredProject{}, err
@@ -915,7 +915,11 @@ func (s *Service) ConnectProject(ctx context.Context, req ConnectProjectRequest)
 			return ProjectView{}, newProjectError(ErrProjectUnavailable, "Não foi possível atualizar o estado do despachante.")
 		}
 	}
-	if err := s.projectStore.add(sp); err != nil {
+	ev := eventFromContext(ctx, store.Event{
+		Kind:   "project_connected",
+		Detail: eventDetail(map[string]string{"repo": sp.Repo}),
+	})
+	if err := s.projectStore.add(sp, ev); err != nil {
 		s.mu.Unlock()
 		if errors.Is(err, ErrProjectConflict) {
 			return ProjectView{}, newProjectError(ErrProjectConflict, "Este repositório já está conectado.")
@@ -958,7 +962,11 @@ func (s *Service) PauseProject(ctx context.Context, repo, activeRunAction string
 		s.mu.Unlock()
 		return ProjectView{}, newProjectError(ErrProjectNotFound, "Projeto não encontrado.")
 	}
-	sp, changed, err := s.projectStore.setPaused(repo, true)
+	ev := eventFromContext(ctx, store.Event{
+		Kind:   "project_paused",
+		Detail: eventDetail(map[string]string{"repo": repo, "active_run_action": activeRunAction}),
+	})
+	sp, changed, err := s.projectStore.setPaused(repo, true, ev)
 	if err != nil {
 		s.mu.Unlock()
 		if errors.Is(err, ErrProjectNotFound) {
@@ -1013,7 +1021,11 @@ func (s *Service) ResumeProject(ctx context.Context, repo string) (ProjectView, 
 		s.mu.Unlock()
 		return ProjectView{}, newProjectError(ErrProjectNotFound, "Projeto não encontrado.")
 	}
-	sp, changed, err := s.projectStore.setPaused(repo, false)
+	ev := eventFromContext(ctx, store.Event{
+		Kind:   "project_resumed",
+		Detail: eventDetail(map[string]string{"repo": repo}),
+	})
+	sp, changed, err := s.projectStore.setPaused(repo, false, ev)
 	if err != nil {
 		s.mu.Unlock()
 		if errors.Is(err, ErrProjectNotFound) {
@@ -1036,7 +1048,7 @@ func (s *Service) ResumeProject(ctx context.Context, repo string) (ProjectView, 
 
 // DisconnectProject removes a project from the dispatcher without changing anything on GitHub.
 // Refuses while any execution for the project is still active.
-func (s *Service) DisconnectProject(_ context.Context, repo string, confirm bool) error {
+func (s *Service) DisconnectProject(ctx context.Context, repo string, confirm bool) error {
 	if !confirm {
 		return newProjectError(ErrProjectValidation, "Confirme a desconexão do projeto.")
 	}
@@ -1096,7 +1108,11 @@ func (s *Service) DisconnectProject(_ context.Context, repo string, confirm bool
 			return newProjectError(ErrProjectUnavailable, "Não foi possível atualizar o estado do despachante.")
 		}
 	}
-	if _, err := s.projectStore.remove(repo); err != nil {
+	ev := eventFromContext(ctx, store.Event{
+		Kind:   "project_disconnected",
+		Detail: eventDetail(map[string]string{"repo": repo}),
+	})
+	if _, err := s.projectStore.remove(repo, ev); err != nil {
 		s.mu.Unlock()
 		if errors.Is(err, ErrProjectNotFound) {
 			return newProjectError(ErrProjectNotFound, "Projeto não encontrado.")
