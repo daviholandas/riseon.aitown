@@ -105,7 +105,8 @@ PY
 
 extract_restore_py "$T/verify_restore.py"
 
-# 1. Live WAL backup with concurrent writer and before-database/.
+# 1. Live backup with a concurrent writer and before-database/. WAL, as Headscale uses, is the harder case; factory.db has
+# a rollback journal.
 V1="$T/case1/vols"
 S1="$T/case1/state"
 R1="$T/case1/repo"

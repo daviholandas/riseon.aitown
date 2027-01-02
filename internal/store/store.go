@@ -100,8 +100,10 @@ func Open(dir string) (*DB, error) {
 	if err = f.Close(); err != nil {
 		return nil, err
 	}
+	// A rollback journal and not WAL: the backup of the node opens the file with the sqlite3 of the system, and before
+	// SQLite 3.51.3 two programs on a WAL database can corrupt it. A save takes about 2 ms.
 	dsn := url.URL{Scheme: "file", Path: path, RawQuery: url.Values{
-		"_pragma": {"busy_timeout(30000)", "journal_mode(WAL)", "synchronous(FULL)", "foreign_keys(1)", "trusted_schema(0)"},
+		"_pragma": {"busy_timeout(30000)", "journal_mode(DELETE)", "synchronous(FULL)", "foreign_keys(1)", "trusted_schema(0)"},
 		"_txlock": {"immediate"},
 	}.Encode()}
 	conn, err := sql.Open("sqlite", dsn.String())

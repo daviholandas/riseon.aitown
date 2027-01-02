@@ -8,7 +8,7 @@ O despachante usava arquivos JSON separados no volume `dispatcher-state` (`dispa
 
 ## Decisão
 
-- O estado da fábrica fica em um único arquivo SQLite, `factory.db`, aberto em Go puro (`modernc.org/sqlite`, sem cgo), em modo WAL, com `synchronous=FULL`, `foreign_keys=1`, `trusted_schema(0)` e permissão `0600`.
+- O estado da fábrica fica em um único arquivo SQLite, `factory.db`, aberto em Go puro (`modernc.org/sqlite`, sem cgo), com journal de rollback, `synchronous=FULL`, `foreign_keys=1`, `trusted_schema(0)` e permissão `0600`. O WAL não é usado: o backup do servidor abre o arquivo com o `sqlite3` do sistema, e antes do SQLite 3.51.3 dois programas em um banco WAL podem corrompê-lo.
 - Escolhemos SQLite e não PostgreSQL porque o despachante é o único escritor (sob o seu lock de processo) e o nó Bright não precisa operar mais um servidor de banco para o estado pequeno da fábrica.
 - `documents` guarda os ajustes e o estado que não pertence a uma tarefa (`state`, `projects`, `agents`, `models`, `preparations`); `tasks` guarda uma linha JSON por tarefa (`owner/repo#number`), gravando na transação apenas o que mudou.
 - `history` e `versions` aceitam apenas inserção: triggers do SQLite recusam `UPDATE` e `DELETE`.

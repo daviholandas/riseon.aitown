@@ -8,7 +8,7 @@ The dispatcher used separate JSON files in the `dispatcher-state` volume (`dispa
 
 ## Decision
 
-- The factory state lives in one SQLite file, `factory.db`, opened with pure Go (`modernc.org/sqlite`, no cgo) in WAL mode with `synchronous=FULL`, `foreign_keys=1`, `trusted_schema(0)` and file mode `0600`.
+- The factory state lives in one SQLite file, `factory.db`, opened with pure Go (`modernc.org/sqlite`, no cgo) with a rollback journal, `synchronous=FULL`, `foreign_keys=1`, `trusted_schema(0)` and file mode `0600`. WAL is not used: the node backup opens the file with the `sqlite3` of the system, and before SQLite 3.51.3 two programs on a WAL database can corrupt it.
 - SQLite is used instead of PostgreSQL because the dispatcher is the single writer (under its process lock) and the Bright node should not run or maintain another database server for small factory state.
 - `documents` stores factory settings and non-task state (`state`, `projects`, `agents`, `models`, `preparations`); `tasks` stores one JSON row per task (`owner/repo#number`) so a save writes only the rows that changed in one transaction.
 - `history` and `versions` are append-only: SQLite triggers refuse `UPDATE` and `DELETE`.

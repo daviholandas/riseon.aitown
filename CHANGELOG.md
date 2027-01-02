@@ -7,8 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added (factory database, #179)
+- **One SQLite database** (`factory.db`) keeps the tasks, the state and the settings of the dashboard instead of five JSON files. The files are imported once at the first start and kept in `before-database/`. An older dispatcher refuses the moved state.
+- **History:** who changed a task or a setting, when, from where and why, and the texts of a task. It is only added to. Read it with `GET /api/v1/items/{owner}/{repo}/{number}/history`, `.../versions` and `GET /api/v1/history`.
+
 ### Added (factory database operations, restore checks and docs, ADR-0019)
-- **Backup and restore verification:** added `nodes/bright/tests/backup-test.sh` proving `aitown-bright-backup` copies a live WAL `factory.db` (with concurrent writer and `before-database/`) cleanly without `-wal`/`-shm` sidecars. `aitown-bright-restore-drill` and `nodes/bright/ansible/tasks/restore.yml` now fail closed when `dispatcher-state/dispatcher.json` is `{"moved_to":"factory.db"}` unless `factory.db` exists, passes integrity checks, and contains `meta.imported`. Pre-database JSON snapshots remain accepted. Read-only verification uses `immutable=1` when no `-wal` exists, and restored optional volumes strip any stale `-wal`/`-shm`/`-journal` sidecars.
+- **Backup and restore verification:** added `nodes/bright/tests/backup-test.sh` proving `aitown-bright-backup` copies a live `factory.db` (with concurrent writer and `before-database/`) cleanly without `-wal`/`-shm` sidecars. `aitown-bright-restore-drill` and `nodes/bright/ansible/tasks/restore.yml` now fail closed when `dispatcher-state/dispatcher.json` is `{"moved_to":"factory.db"}` unless `factory.db` exists, passes integrity checks, and contains `meta.imported`. Pre-database JSON snapshots remain accepted. Read-only verification uses `immutable=1` when no `-wal` exists, and restored optional volumes strip any stale `-wal`/`-shm`/`-journal` sidecars.
 - **Readers and docs:** updated `nodes/bright/tests/vm/factory.sh` to read and write `projects` and `preparations` documents in `factory.db` instead of legacy JSON files. Added [ADR-0019](docs/en/adr/ADR-0019-factory-database.md) (and pt-BR twin) and updated `docs/v2/dispatcher.md`, recovery/upgrade/dispatcher runbooks, security model, and `CHANGELOG.md` with persistence layout, error recovery, and manual rollback steps.
 
 ### Added (dashboard React foundation, shell and compression, ADR-0018)

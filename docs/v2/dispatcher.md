@@ -340,7 +340,7 @@ The **Agentes** screen shows each CLI (version, login, how to renew it with a co
 
 ## Persistence
 
-The dispatcher stores its state in one SQLite database, `/var/lib/aitown/dispatcher/factory.db` (mode `0600`, inside the `dispatcher-state` volume; see [ADR-0019](../en/adr/ADR-0019-factory-database.md)). Only the dispatcher opens it, one process at a time under its lock, in WAL mode with `synchronous=FULL`, `foreign_keys(1)`, `trusted_schema(0)` and `busy_timeout(30000)`.
+The dispatcher stores its state in one SQLite database, `/var/lib/aitown/dispatcher/factory.db` (mode `0600`, inside the `dispatcher-state` volume; see [ADR-0019](../en/adr/ADR-0019-factory-database.md)). Only the dispatcher opens it, one process at a time under its lock, with a rollback journal (`journal_mode=DELETE`), `synchronous=FULL`, `foreign_keys(1)`, `trusted_schema(0)` and `busy_timeout(30000)`.
 
 **What is in `factory.db`:**
 - `meta`: records `imported` with the SHA-256 map of the legacy JSON files imported on first start.

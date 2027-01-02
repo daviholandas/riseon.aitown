@@ -27,7 +27,7 @@ O despachante consulta issues do GitHub, chama o Hermes por um socket Unix, publ
 
 ## Persistência (`factory.db`)
 
-O estado fica em um único banco SQLite, `/var/lib/aitown/dispatcher/factory.db` (modo `0600`, modo WAL, `synchronous=FULL`, `trusted_schema(0)`), aberto apenas pelo despachante sob seu lock. Veja [ADR-0019](../adr/ADR-0019-factory-database.md) e [Recuperação do Bright](recovery.md).
+O estado fica em um único banco SQLite, `/var/lib/aitown/dispatcher/factory.db` (modo `0600`, journal de rollback, `synchronous=FULL`, `trusted_schema(0)`), aberto apenas pelo despachante sob seu lock. Veja [ADR-0019](../adr/ADR-0019-factory-database.md) e [Recuperação do Bright](recovery.md).
 
 - **No banco:** `meta` (hashes SHA-256 dos arquivos importados na chave `imported`), `documents` (`state`, `projects`, `agents`, `models`, `preparations`), `tasks` (uma linha JSON por tarefa), `history` e `versions` (somente inserção, protegidos por triggers).
 - **Fora do banco:** objetos e checkouts Git, rastros de execução (`traces/<run-id>.json`), Hermes home/recibos/memória, credenciais, chaves privadas, arquivos `.env`, `dispatcher.yaml`, `before-database/` e `factory-before-update.db`.
