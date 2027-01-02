@@ -8,9 +8,8 @@ import {
   needsMoveConfirmation,
   stageLabel,
 } from '../../format.js';
-import { renderSafeMarkdown } from '../../markdown.js';
 import { itemKey, notify, state } from '../../state.js';
-import { closeTaskDialog, confirmDialog, el, showToast } from '../../ui.js';
+import { closeTaskDialog, confirmDialog, showToast } from '../../ui.js';
 import { loadDetail, refreshAll } from '../loaders.js';
 import { applyItemUpdate, confirmingItems, isItemObject } from '../mutations.js';
 import { handleAuthError } from '../session.js';
@@ -42,8 +41,7 @@ export const itemActions = {
             title: approving ? 'Revisar e aprovar para Pronto' : `Mover para ${stageLabel(toStage)}`,
             body: paused ? `${baseBody} ${PROJECT_PAUSED_RESUME_NOTE}` : baseBody,
             preview: approving
-              ? el('div', { class: 'modal-body markdown-body approval-preview', tabIndex: 0, 'aria-label': 'Texto para aprovação' },
-                  el('h3', { text: item.title }), renderSafeMarkdown(item.body_markdown))
+              ? { title: item.title, markdown: item.body_markdown }
               : null,
             confirmLabel: approving ? 'Aprovar para Pronto' : `Mover para ${stageLabel(toStage)}`,
           });

@@ -288,7 +288,7 @@ export const state: {
   route: { view: View; repo: string | null; number: number | null; section?: TaskSection | null };
   sseStatus: SseStatus;
   board: { data: BoardData | null; loading: boolean; error: string | null };
-  projects: { data: { projects?: Project[] } | null };
+  projects: { data: { projects?: Project[] } | null; loading: boolean; error: string | null };
   /** Percentage of tasks merged without a correction of the owner. null without data. */
   autonomy: number | null;
   detail: { data: TaskDetail | null; loading: boolean; error: string | null; key: string | null };
@@ -335,6 +335,7 @@ export interface Filters {
 
 export const actions: {
   loadHealth(silent?: boolean): Promise<void>;
+  loadProjects(silent?: boolean): Promise<void>;
   investigate(fingerprint: string): Promise<void>;
   navigate(view: View): void;
   openFactory(): void;

@@ -1,6 +1,6 @@
 import type { BoardItem } from './shell.js';
 export interface CreateOptions { repos: string[]; onCreated?: (created: unknown) => void }
-export interface ConfirmOptions { title: string; body: string; preview?: HTMLElement | null; confirmLabel?: string; danger?: boolean }
+export interface ConfirmOptions { title: string; body: string; preview?: { title: string; markdown: string } | null; confirmLabel?: string; danger?: boolean }
 export interface CloseOptions { item: BoardItem; withoutStaging?: boolean }
 export type DialogRequest =
   | { id: number; kind: 'create'; options: CreateOptions }

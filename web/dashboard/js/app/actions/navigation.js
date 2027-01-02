@@ -14,6 +14,7 @@ import {
   loadMetrics,
   loadModels,
   loadPreparations,
+  loadProjects,
   refreshAll,
 } from '../loaders.js';
 import { pickActiveTask } from '../active-task.js';
@@ -25,6 +26,7 @@ import { handleAuthError, logout } from '../session.js';
 
 export const navigationActions = {
   loadHealth,
+  loadProjects,
   investigate,
   navigate(view) {
     stopAllLivePolling();

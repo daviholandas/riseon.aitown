@@ -1,34 +1,10 @@
-import { createElement, useState, useSyncExternalStore, type ReactNode } from 'react';
+import { useState, useSyncExternalStore } from 'react';
 import { getDialogs, resolveDialog, subscribeDialogs, type CloseOptions, type ConfirmOptions } from '../../js/app/dialogs.js';
-import { safeHttpsUrl, sanitizeSingleLine, sanitizeText } from '../../js/app/shell.js';
+import { sanitizeSingleLine, sanitizeText } from '../../js/app/shell.js';
 import { t } from '../i18n';
 import { CreateTask } from '../shell/CreateTask';
 import { Dialog } from './Dialog';
-
-const previewTags = new Set(['div', 'span', 'h3', 'h4', 'h5', 'p', 'ul', 'ol', 'li', 'pre', 'code',
-  'blockquote', 'strong', 'em', 'del', 'a', 'br']);
-const previewClasses = new Set(['modal-body', 'markdown-body', 'approval-preview', 'modal-list',
-  'project-labels-preview', 'md-pre', 'md-h', 'md-h1', 'md-h2', 'md-h3', 'md-quote', 'md-list', 'md-p',
-  'md-code', 'md-link', 'md-blocked-link']);
-
-function previewNode(node: Node, key: number): ReactNode {
-  if (node.nodeType === Node.TEXT_NODE) return sanitizeText(node.textContent || '');
-  if (!(node instanceof HTMLElement)) return null;
-  const tag = node.tagName.toLowerCase();
-  const safeTag = previewTags.has(tag) ? tag : 'span';
-  const className = Array.from(node.classList).filter((name) => previewClasses.has(name)).join(' ');
-  const href = safeTag === 'a' ? safeHttpsUrl(node.getAttribute('href')) : null;
-  const label = node.getAttribute('aria-label');
-  const children = Array.from(node.childNodes, previewNode);
-  if (safeTag === 'a' && !href) return createElement('span', { key }, children);
-  return createElement(safeTag, {
-    key,
-    ...(className ? { className } : {}),
-    ...(node.hasAttribute('tabindex') ? { tabIndex: 0 } : {}),
-    ...(label ? { 'aria-label': sanitizeSingleLine(label) } : {}),
-    ...(href ? { href, target: '_blank', rel: 'noopener noreferrer' } : {}),
-  }, ...children);
-}
+import { Markdown } from './Markdown';
 
 function Confirm({ options, finish }: { options: ConfirmOptions; finish: (value: boolean) => void }) {
   return (
@@ -41,7 +17,11 @@ function Confirm({ options, finish }: { options: ConfirmOptions; finish: (value:
       </button>
     </>}>
       <p>{sanitizeText(options.body)}</p>
-      {options.preview && previewNode(options.preview, 0)}
+      {options.preview && <div className="ta-approve-preview approval-preview" tabIndex={0}
+        aria-label={t('taskActions.approvePreviewLabel')}>
+        <h3>{sanitizeSingleLine(options.preview.title)}</h3>
+        <Markdown text={options.preview.markdown} />
+      </div>}
     </Dialog>
   );
 }
