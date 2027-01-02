@@ -432,7 +432,7 @@ func hkPullText(code, fingerprint string, d hkDiagnosis, files []string) (string
 func hkBranch(fingerprint string) string { return "housekeeper/" + fingerprint }
 
 // hkVerify turns the checkout into a commit and checks everything that would be published.
-func (s *Service) hkVerify(ctx context.Context, run *hkRun, d hkAnswer, raw string) (string, string, error) {
+func (s *Service) hkVerify(ctx context.Context, run *hkRun, d hkAnswer) (string, string, error) {
 	ck := s.checkout(card{repo: s.cfg.FactoryRepo}, run.ID)
 	commit, err := ck.importCommit(ctx, run.Parent, "Housekeeper: proposed fix "+run.Fingerprint)
 	var secret secretChangeError

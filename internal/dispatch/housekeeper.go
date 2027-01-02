@@ -651,7 +651,7 @@ func (s *Service) hkSettle(ctx context.Context, run *hkRun) error {
 	default:
 		var commit string
 		var err error
-		commit, reason, err = s.hkVerify(ctx, run, d, v.Summary)
+		commit, reason, err = s.hkVerify(ctx, run, d)
 		if err != nil {
 			return s.hkRetry(run, err, "Não foi possível conferir a mudança proposta.")
 		}
