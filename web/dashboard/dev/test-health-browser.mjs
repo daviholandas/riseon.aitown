@@ -60,3 +60,40 @@ test('unknown feed and responsive themes', async () => {
     }
   }
 });
+
+test('unknown server feed never claims the factory is healthy', async () => {
+  await setScenario('empty');
+  await openRoute('#health');
+  await browser.waitFor(`document.querySelector('#health-open-heading')`);
+  await browser.evalJs(`(() => {
+    window.__factoryState.health.data.investigator = { available: false, reason: 'O repositório da factory não está configurado.' };
+    document.querySelector('[data-focus-key="sidebar-theme"]').click();
+  })()`);
+  await browser.waitFor(`document.querySelector('main').textContent.includes('não está configurado')`);
+  const text = await browser.evalJs(`document.querySelector('main').textContent`);
+  assert.match(text, /Estado do servidor desconhecido/);
+  assert.match(text, /sem dados/);
+  assert.match(text, /não está configurado/);
+  assert.doesNotMatch(text, /Nenhum problema aberto/);
+});
+
+test('hostile health text remains text and dangerous links are omitted', async () => {
+  await setScenario('default');
+  await openRoute('#health');
+  await browser.waitFor(`document.querySelector('#health-open-heading')`);
+  await browser.evalJs(`(() => {
+    const hostile = '<img src=x onerror=alert(1)>';
+    window.__factoryState.health.data = {
+      feed_known: true, repaired: [], waiting: [{ title: hostile, action: 'Revise.', pull_url: 'javascript:alert(1)' }],
+      open: [{ fingerprint: 'a', title: hostile, detail: 'Falhou.', tasks: [], investigation: '', can_investigate: true }],
+      cases: [{ fingerprint: 'b', title: 'x', status: 'diagnosed', open: false, can_investigate: false,
+        pull_url: 'javascript:alert(2)', diagnosis: { cause: hostile, confidence: 'low', fix: 'none',
+          fix_summary: '', owner_action: '', evidence: [{ where: hostile, detail: hostile }] } }],
+      solved_alone_30d: 0, solved_since: null, investigator: { available: true, used_today: 1, per_day: 3 }
+    };
+    document.querySelector('[data-focus-key="sidebar-theme"]').click();
+  })()`);
+  await browser.waitFor(`document.querySelector('[data-fingerprint="a"]')`);
+  assert.equal(await browser.evalJs(`document.querySelectorAll('main img, main a').length`), 0);
+  assert.equal(await browser.evalJs(`document.querySelectorAll('main button[data-fingerprint="a"]').length`), 1);
+});

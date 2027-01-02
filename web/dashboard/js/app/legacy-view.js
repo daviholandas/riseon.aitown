@@ -2,7 +2,6 @@
 
 import { state } from '../state.js';
 import { renderAgentsView } from '../views/agents.js';
-import { renderHealthView } from '../views/health.js';
 import { renderMetricsView } from '../views/metrics.js';
 import { renderProjectsView } from '../views/projects.js';
 import { actions } from './actions/index.js';
@@ -11,5 +10,5 @@ export function renderLegacyView() {
   if (state.route.view === 'agents') return renderAgentsView(state, actions);
   if (state.route.view === 'projects') return renderProjectsView(state, actions);
   if (state.route.view === 'metrics') return renderMetricsView(state, actions);
-  return renderHealthView(state, actions);
+  return null;
 }
