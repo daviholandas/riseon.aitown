@@ -54,6 +54,7 @@ export function createMockServer({ scenario = 'default', autoAuth = false } = {}
   let nextIssueNumber = 900;
   let sessionRevoked = false;
   let boardDelayQueue = [];
+  let metricsHandler = null;
   let actionControl = { delayMs: 0, errorStatus: 0, errorMessage: '', count: 0 };
   const sseClients = new Set();
 
@@ -1124,7 +1125,8 @@ export function createMockServer({ scenario = 'default', autoAuth = false } = {}
           sendJson(res, 503, { error: 'Falha ao consultar VictoriaMetrics.' });
           return;
         }
-        sendJson(res, 200, db.metrics);
+        const result = metricsHandler ? await metricsHandler(url, db.metrics) : db.metrics;
+        sendJson(res, 200, result);
         return;
       }
 
@@ -1578,6 +1580,7 @@ export function createMockServer({ scenario = 'default', autoAuth = false } = {}
   return {
     server,
     getState() { return db; },
+    setMetricsHandler(handler) { metricsHandler = handler; },
     close() {
       clearInterval(keepaliveTimer);
       for (const client of sseClients) client.end();

@@ -1,56 +1,56 @@
-import { NO_DATA, STAGES, actions, formatDateTime, formatInt, formatPercent, formatSpan, formatTokens, roleLabel, sanitizeSingleLine, stageLabel, state, type MetricsGroup } from '../../js/app/shell.js';
+import { actions, sanitizeSingleLine, state } from '../../js/app/shell.js';
 import { t } from '../i18n';
-import { CliLogo } from '../ui/CliLogo';
-import { Chip } from '../ui/parts';
-import { describeTime, sampledPercent, sampleText, tasksText, TIME_PARTS } from './rules';
-
-function Bar({ value, max = 100, tone = 'plasma', label }: { value?: number | null; max?: number; tone?: string; label: string }) {
-  const width = typeof value === 'number' && Number.isFinite(value) && max > 0 ? Math.max(0, Math.min(100, value / max * 100)) : null;
-  return <svg className={`metrics-bar metrics-bar-${tone}`} viewBox="0 0 100 7" preserveAspectRatio="none" role="img" aria-label={label}><rect className="metrics-track" width="100" height="7" />{width !== null && <rect className="metrics-fill" width={width} height="7" />}</svg>;
-}
-function Table({ caption, headers, rows }: { caption: string; headers: string[]; rows: string[][] }) {
-  return <div className="metrics-table-scroll" role="region" tabIndex={0} aria-label={caption}><table className="af-table"><caption className="sr-only">{caption}</caption><thead><tr>{headers.map((h) => <th scope="col" key={h}>{h}</th>)}</tr></thead><tbody>{rows.map((row, i) => <tr key={i}>{row.map((cell, j) => <td key={j}>{cell}</td>)}</tr>)}</tbody></table></div>;
-}
-function TimeBar({ breakdown }: { breakdown?: Record<string, number | null> | null }) {
-  const values = TIME_PARTS.map((p) => Math.max(0, breakdown?.[p.key] || 0));
-  const total = values.reduce((a, b) => a + b, 0);
-  let x = 0;
-  if (!total) return null;
-  return <svg className="metrics-time-bar" viewBox="0 0 100 8" preserveAspectRatio="none" role="img" aria-label={describeTime(breakdown)}>{TIME_PARTS.map((p, i) => { const width = values[i] / total * 100; const start = x; x += width; return width > 0 ? <rect key={p.id} className={`metrics-series-${p.id}`} x={start} width={width} height="8" /> : null; })}</svg>;
-}
-const groupName = (g: MetricsGroup) => [g.cli, g.model || g.provider].filter((v): v is string => Boolean(v)).map((v) => sanitizeSingleLine(v)).join(' · ') || NO_DATA;
-const groupCells = (g: MetricsGroup) => [formatInt(g.runs), formatInt(g.failed), formatSpan(g.hours), formatTokens(g.total), formatPercent(g.cached_pct == null ? null : Math.round(g.cached_pct))];
+import { Autonomy } from './Autonomy';
+import { Filters } from './Filters';
+import { Kpis } from './Kpis';
+import { RecentTasks } from './RecentTasks';
+import { Servers } from './Servers';
+import { StageTimes } from './StageTimes';
+import { TokensByAgent } from './TokensByAgent';
 
 export function Metrics() {
-  const m = state.metrics, data = m.data, ops = data?.operations || {}, usage = data?.usage || {};
-  const autonomy = sampledPercent(ops.without_owner_fix_pct, ops.without_owner_fix_sample);
-  const sample = sampleText(ops.without_owner_fix_pct, ops.without_owner_fix_sample);
-  const kpis = [
-    [t('metrics.done'), formatInt(ops.done), '', ''], [t('metrics.tests'), formatPercent(sampledPercent(ops.first_pass_checks_pct, ops.first_pass_checks_sample)), sampleText(ops.first_pass_checks_pct, ops.first_pass_checks_sample), 'plasma'],
-    [t('metrics.lead'), formatSpan(ops.median_lead_time_hours), tasksText(ops.lead_time_sample), ''], [t('metrics.wait'), formatSpan(ops.median_owner_wait_hours), tasksText(ops.lead_time_sample), 'warn'],
-    [t('metrics.interventions'), formatInt(ops.owner_interventions), t('metrics.blockages'), 'warn'], [t('metrics.switches'), formatInt(ops.provider_switches), '', 'forge'],
-    [t('metrics.agentTime'), formatSpan(usage.runs ? usage.agent_hours : null), '', 'plasma'], [t('metrics.failures'), formatInt(usage.runs ? usage.failed_runs : null), usage.runs ? t('metrics.of', { count: formatInt(usage.runs) }) : '', 'crit'],
-    [t('metrics.deploys'), formatInt(ops.deploys_failed), ops.deploys_failed == null ? t('metrics.noDeploys') : '', 'acid'],
-  ];
-  const stages = ops.stage_hours || {}, stageKeys = (Object.keys(stages).length ? Object.keys(stages) : STAGES.map((s) => s.id)).filter((s) => s !== 'done');
-  const stageMax = Math.max(1, ...Object.values(stages).filter((v): v is number => typeof v === 'number' && Number.isFinite(v) && v >= 0));
-  const agents = usage.by_agent || [], agentMax = Math.max(1, ...agents.map((a) => a.total || 0)), today = usage.daily?.at(-1), limits = usage.daily_limits || {};
-  const headers = [t('metrics.runs'), t('metrics.failed'), t('metrics.time'), t('metrics.tokensLabel'), t('metrics.cached')];
-  return <main id="main-content" className="af-main" tabIndex={-1}><div className="af-stack metrics-screen">
-    <div className="af-row"><div><div className="af-eyebrow">{t('metrics.eyebrow')}</div><h1 className="af-title">{t('metrics.title')}</h1></div><button type="button" className="af-btn af-btn-xs" data-focus-key="metrics-refresh" onClick={() => void actions.loadMetrics()}>{t('metrics.refresh')}</button></div>
-    <div className="af-row metrics-filters"><div className="seg-group af-mono" role="group" aria-label={t('metrics.period')}>{[7, 30, 90].map((days) => <button type="button" key={days} className={m.days === days ? 'seg-opt active' : 'seg-opt'} aria-pressed={m.days === days} data-focus-key={`metrics-days-${days}`} onClick={() => void actions.setMetricsFilter({ days })}>{t('metrics.days', { count: String(days) })}</button>)}</div><label className="metrics-project"><span className="sr-only">{t('metrics.project')}</span><select className="af-select af-mono" value={m.repo} data-focus-key="metrics-repo" onChange={(e) => void actions.setMetricsFilter({ repo: e.target.value })}><option value="">{t('metrics.all')}</option>{(state.projects.data?.projects || []).map((p) => <option key={p.repo} value={p.repo}>{sanitizeSingleLine(p.repo)}</option>)}</select></label></div>
-    {data && m.appliedFilter && (m.days !== m.appliedFilter.days || m.repo !== m.appliedFilter.repo) && <div className="af-mono metrics-muted" role="status">{t('metrics.showing', { days: String(m.appliedFilter.days), project: m.appliedFilter.repo ? sanitizeSingleLine(m.appliedFilter.repo) : t('metrics.all') })}</div>}
-    {m.loading && !data && <div className="af-card" role="status">{t('metrics.loading')}</div>}
-    {m.error && <div className="af-card" role="alert">{sanitizeSingleLine(m.error)} <button type="button" className="af-btn af-btn-xs" onClick={() => void actions.loadMetrics()}>{t('metrics.retry')}</button></div>}
-    {!m.loading && !m.error && !data && <div className="af-card">{t('metrics.empty')}</div>}
-    {data && <>
-      {!ops.done && !ops.lead_time_sample && <div className="af-card" role="status">{t('metrics.noDelivery')}</div>}
-      <section className="af-card af-rail-acid metrics-hero"><svg viewBox="0 0 100 100" className="metrics-gauge" role="img" aria-label={`${t('metrics.autonomy')}: ${formatPercent(autonomy)}`}><circle className="metrics-gauge-track" cx="50" cy="50" r="40" />{autonomy !== null && <circle className="metrics-gauge-value" cx="50" cy="50" r="40" strokeDasharray="251.2" strokeDashoffset={251.2 - 251.2 * Math.max(0, Math.min(100, autonomy)) / 100} transform="rotate(-90 50 50)" />}<text x="50" y="55" textAnchor="middle" className={autonomy === null ? 'metrics-gauge-empty' : ''}>{formatPercent(autonomy)}</text></svg><div><div className="metrics-acid af-mono metrics-heading">{t('metrics.autonomy')}</div><strong>{t('metrics.autonomyTitle')}</strong>{sample && <div className="metrics-muted">{t('metrics.autonomyNote', { sample })}</div>}</div></section>
-      <section className="metrics-kpis">{kpis.map(([label, value, note, tone]) => <div className="metrics-kpi" key={label}><span>{label}</span><strong className={`af-display metrics-value metrics-${value === NO_DATA ? 'muted' : tone || 'normal'}`}>{value}</strong>{note && <small className="af-mono">{note}</small>}</div>)}</section>
-      {!!data.tasks?.length && <section className="af-card"><div className="af-row"><strong className="af-mono metrics-heading">{t('metrics.tasks')}</strong><span className="af-mono metrics-muted">{t('metrics.merge')}</span></div><ul className="metrics-legend af-mono" aria-label={t('metrics.legend')}>{TIME_PARTS.map((p) => <li key={p.id}><span className={`metrics-swatch metrics-series-${p.id}`} />{t(p.label)}</li>)}</ul><div className="metrics-list">{data.tasks.map((task) => <div className="metrics-task" key={`${task.repo}:${task.number}`}><button type="button" className="metrics-task-link" data-focus-key={`metrics-task-${task.repo}-${task.number}`} onClick={() => actions.openItem(task.repo, task.number)}>{`#${task.number} ${sanitizeSingleLine(task.title)}`}</button><div className="af-mono metrics-muted">{[task.lead_time_hours != null ? `${t('metrics.delivery')} ${formatSpan(task.lead_time_hours)}` : stageLabel(task.stage), `${t('metrics.agents')} ${formatSpan(task.agent_hours)}`, task.owner_wait_hours != null ? `${t('metrics.you')} ${formatSpan(task.owner_wait_hours)}` : '', task.tokens ? `${formatTokens(task.tokens.total)} tokens` : '', task.corrections?.total ? `${task.corrections.total} ${t(task.corrections.total === 1 ? 'metrics.correction' : 'metrics.corrections')}` : ''].filter(Boolean).join(' · ')}</div><TimeBar breakdown={task.breakdown} /></div>)}</div><details className="af-details"><summary>{t('metrics.taskTable')}</summary><Table caption={t('metrics.tasks')} headers={[t('metrics.task'), t('metrics.delivery'), t('metrics.where')]} rows={data.tasks.map((task) => [`${sanitizeSingleLine(task.repo)} #${task.number}`, formatSpan(task.lead_time_hours), task.breakdown ? describeTime(task.breakdown) : NO_DATA])} /></details></section>}
-      {!!(usage.runs || usage.daily?.length) && <section className="af-card"><div className="af-row"><strong className="af-mono metrics-heading">{t('metrics.tokens')}</strong><span className="af-mono metrics-acid">{usage.runs ? usage.cached_pct != null ? t('metrics.cache', { total: formatTokens(usage.total), percent: formatPercent(Math.round(usage.cached_pct)) }) : t('metrics.total', { total: formatTokens(usage.total) }) : t('metrics.noRuns')}</span></div><div className="metrics-list">{agents.map((a, i) => <div key={i}><div className="af-row"><span className="metrics-agent"><CliLogo cli={a.cli} /><strong className="af-mono">{groupName(a)}</strong></span><span className="af-mono metrics-plasma">{formatTokens(a.total)}</span></div><Bar value={a.total} max={agentMax} label={`${groupName(a)}: ${formatTokens(a.total)} tokens`} /></div>)}</div>{today && limits.tokens ? <div className="metrics-limits"><div className="af-mono metrics-warn metrics-heading">{t('metrics.limit')}</div>{([[t('metrics.tokensLabel'), today.tokens, limits.tokens], [t('metrics.runs'), today.runs, limits.runs]] as const).filter((v) => v[2]).map(([label, value, max]) => <div key={label}><div className="af-row af-mono"><span>{label}</span><span>{`${formatTokens(value)} de ${formatTokens(max)}`}</span></div><Bar tone="acid" value={value} max={max || 1} label={`${label}: ${formatTokens(value)} de ${formatTokens(max)}`} /></div>)}</div> : null}<details className="af-details"><summary>{t('metrics.usageTable')}</summary><Table caption={t('metrics.byAgent')} headers={[t('metrics.agent'), ...headers]} rows={agents.map((a) => [groupName(a), ...groupCells(a)])} /><Table caption={t('metrics.byRole')} headers={[t('metrics.role'), ...headers]} rows={(usage.by_role || []).map((a) => [sanitizeSingleLine(roleLabel(a.role)), ...groupCells(a)])} /><Table caption={t('metrics.byDay')} headers={[t('metrics.day'), t('metrics.runs'), t('metrics.tokensLabel')]} rows={(usage.daily || []).filter((d) => d.runs || d.tokens).map((d) => [sanitizeSingleLine(d.date).split('-').reverse().join('/'), formatInt(d.runs), formatTokens(d.tokens)])} /></details></section>}
-      <section className="af-card"><div className="af-row"><strong className="af-mono metrics-heading">{t('metrics.stages')}</strong><span className="af-mono metrics-muted">{t('metrics.average')}</span></div><div className="metrics-list">{stageKeys.map((key) => <div key={key}><div className="af-row"><span>{stageLabel(key)}</span><span className="af-mono metrics-plasma">{formatSpan(stages[key])}</span></div><Bar value={stages[key]} max={stageMax} label={`${stageLabel(key)}: ${formatSpan(stages[key])}`} /></div>)}</div><details className="af-details"><summary>{t('metrics.stageTable')}</summary><Table caption={t('metrics.stages')} headers={[t('metrics.stage'), t('metrics.time')]} rows={stageKeys.map((key) => [stageLabel(key), formatSpan(stages[key])])} /></details></section>
-      <section aria-label={t('metrics.servers')} className="af-grid-2">{data.nodes?.length ? data.nodes.map((node, i) => <article className="af-card af-rail-acid" key={i}><div className="af-row"><strong className="af-display">{node.name ? sanitizeSingleLine(node.name) : NO_DATA}</strong><Chip tone={node.up === true ? 'acid' : node.up === false ? 'crit' : undefined}>{node.up === true ? `✓ ${t('metrics.online')}` : node.up === false ? `✕ ${t('metrics.offline')}` : NO_DATA}</Chip></div><div className="metrics-list">{([[t('metrics.cpu'), node.cpu_pct], [t('metrics.memory'), node.mem_pct], [t('metrics.disk'), node.disk_pct]] as const).map(([label, value]) => <div key={label}><div className="af-row af-mono"><span>{label}</span><span>{formatPercent(value)}{value != null && value >= 85 ? ` · ${t('metrics.high')}` : ''}</span></div><Bar value={value} tone={value != null && value >= 85 ? 'crit' : value != null && value >= 70 ? 'warn' : 'acid'} label={`${label}: ${formatPercent(value)}`} /></div>)}</div><div className="metrics-backup af-mono"><div>{t('metrics.backup')}: {formatDateTime(node.last_backup_at)}</div><div>{t('metrics.restore')}: {formatDateTime(node.last_restore_test_at)}</div></div></article>) : <div className="af-card">{t('metrics.none')}</div>}</section>
-    </>}
-  </div></main>;
+  const metrics = state.metrics;
+  const data = metrics.data;
+  const operations = data?.operations || {};
+  const usage = data?.usage || {};
+  return (
+    <main id="main-content" className="af-main metrics-main" tabIndex={-1}>
+      <div className="af-stack metrics-screen">
+        <div className="af-row">
+          <div>
+            <div className="af-eyebrow">{t('metrics.eyebrow')}</div>
+            <h1 className="af-title">{t('metrics.title')}</h1>
+          </div>
+          <button type="button" className="af-btn af-btn-xs" data-focus-key="metrics-refresh"
+            onClick={() => void actions.loadMetrics()}>
+            {t('metrics.refresh')}
+          </button>
+        </div>
+        <Filters />
+        {metrics.loading && !data && <div className="af-card" role="status">{t('metrics.loading')}</div>}
+        {metrics.error && (
+          <div className="af-card" role="alert">
+            {sanitizeSingleLine(metrics.error)}
+            <button type="button" className="af-btn af-btn-xs" onClick={() => void actions.loadMetrics()}>
+              {t('metrics.retry')}
+            </button>
+          </div>
+        )}
+        {!metrics.loading && !metrics.error && !data && <div className="af-card">{t('metrics.empty')}</div>}
+        {data && (
+          <>
+            {!operations.done && !operations.lead_time_sample && (
+              <div className="af-card" role="status">{t('metrics.noDelivery')}</div>
+            )}
+            <Autonomy operations={operations} />
+            <Kpis operations={operations} usage={usage} />
+            <RecentTasks tasks={data.tasks || []} />
+            <TokensByAgent usage={usage} />
+            <StageTimes operations={operations} />
+            <Servers nodes={data.nodes || []} />
+          </>
+        )}
+      </div>
+    </main>
+  );
 }
