@@ -51,4 +51,4 @@ node --test web/dashboard/dev/test-projects-browser.mjs web/dashboard/dev/test-p
 `make dashboard-test` installs packages if the manifest or lock changed, type-checks (`tsc --noEmit`), builds `dist/`, and runs:
 - `test-unit.mjs`: unit tests for formatting, Markdown safety, state helpers, and legacy views.
 - `test-browser.mjs`: headless Chrome E2E tests covering board, filters, moves, conflicts, detail traces, orchestration, XSS, SSE, themes, and auth expiry.
-- `test-shell-browser.mjs`: login states, desktop nav and phone dock/menu, keyboard navigation, strict CSP (`securitypolicyviolation`) on every route/theme/width, AA contrast for muted ink, reduced motion, manifest and icons, and zero requests outside the origin.
+- `test-shell-browser.mjs`: login states, header + sidebar rail (open/close/reload persistence/tooltips) and mobile drawer (focus/Escape/backdrop/scroll lock), bottom dock, 1024 px breakpoint, horizontal overflow at 390/768/1024/1440, strict CSP (`securitypolicyviolation`) on every route/theme/width, AA contrast for muted ink, reduced motion, manifest and icons, and zero requests outside the origin.

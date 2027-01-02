@@ -16,6 +16,7 @@ O projeto é de código aberto e está adotando uma identidade visual mais rica 
 - As fontes são auto-hospedadas via `@fontsource` (Space Grotesk 600/700, Plus Jakarta Sans 400/500/600 e JetBrains Mono 500/600; apenas `latin` e `latin-ext`).
 - Os textos visíveis dos novos componentes ficam em `src/i18n/pt-BR.ts` atrás de um auxiliar tipado `t()`, pronto para um segundo catálogo de idioma sem adicionar biblioteca de i18n.
 - O site entrega `manifest.webmanifest` e ícones PNG para instalação em tela cheia no celular. Não há service worker nem cache offline de dados da fábrica.
+- O shell e o login seguem `web/design/acid-foundry-master-v2.html` (veja a regra de fidelidade em `web/design/AGENT.md`). Por decisão do dono, a navegação usa um único menu lateral alternado pelo botão hambúrguer no cabeçalho (faixa estreita de ícones quando fechado, deslocando o conteúdo quando aberto no desktop; gaveta sobreposta abaixo de 1024 px junto do dock inferior do protótipo). A tela de login não tem botão de tema e segue o tema salvo (escuro por padrão).
 
 ## Por que agora
 

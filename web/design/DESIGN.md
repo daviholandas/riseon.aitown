@@ -21,14 +21,14 @@
 ### Chassis & Surfaces
 - **Void Chassis (`--af-bg-void`)**: `#07090E` — App canvas with subtle 24px micro-grid (`rgba(0, 229, 255, 0.035)`).
 - **Forged Panel (`--af-bg-surface`)**: `#0E121B` — Primary card and module container.
-- **Elevated Plate (`--af-bg-elevated`)**: `#151B28` — Nested cards, modals, active stage pills, mobile bottom dock.
+- **Elevated Plate (`--af-bg-elevated`)**: `#141B29` — Nested cards, modals, active stage pills, mobile bottom dock.
 - **Hover / Active Plate (`--af-bg-hover`)**: `#1C2436` — Interactive surface feedback.
-- **Steel Hairline (`--af-border-subtle`)**: `#20293D` — Default 1px structural border.
-- **Chamfer Frame (`--af-border-strong`)**: `#334361` — Highlighted plates, focused inputs, hover frames.
+- **Steel Hairline (`--af-border-subtle`)**: `#202A40` — Default 1px structural border.
+- **Chamfer Frame (`--af-border-strong`)**: `#324464` — Highlighted plates, focused inputs, hover frames.
 
 ### Typography Ink
 - **Primary Ink (`--af-ink-primary`)**: `#F3F6FC` (Contrast > 15:1 on Void)
-- **Secondary Ink (`--af-ink-secondary`)**: `#98A7C2` (Contrast > 7:1 on Surface)
+- **Secondary Ink (`--af-ink-secondary`)**: `#9AA9C4` (Contrast > 7:1 on Surface)
 - **Muted Telemetry (`--af-ink-muted`)**: `#7D8CAB` on dark, `#566680` on light (Metadata labels, inactive rails)
 
 > **Muted ink note**: the first version of this guide used `#647491`. It does not reach the WCAG AA 4.5:1 for normal
@@ -64,7 +64,7 @@
 
 ## 4. Geometry, Elevation & Component Language
 
-- **Chamfered Foundry Silhouette**: Primary Hero cards, Urgent "Sua vez" action cards, and KPI tiles use a signature **12px 45-degree top-right corner chamfer** (`clip-path: polygon(0 0, calc(100% - 12px) 0, 100% 12px, 100% 100%, 0 100%)`) paired with a crisp 1px metallic border and subtle diagonal corner accent tick.
+- **Chamfered Foundry Silhouette**: Cards use a **10px** 45-degree top-right corner chamfer (`clip-path: polygon(0 0, calc(100% - 10px) 0, 100% 10px, 100% 100%, 0 100%)`), matching `acid-foundry-master-v2.html`.
 - **Status Edge Rails**: Cards carry a `3px` luminous left status stripe (`--af-warn` for owner turn, `--af-plasma` for running agent, `--af-crit` for blocked/conflict, `--af-acid` for verified).
 - **Nested Controls**: Clean `8px` border-radius for chips, filter pills, inputs, and action buttons so dense mobile UI stays sharp and tactile without visual clutter.
 - **Touch Targets**: Minimum `44px × 44px` interactive tap targets on mobile for stage tabs, quick actions, and navigation dock items.
@@ -84,9 +84,10 @@
 
 ## 6. Mobile-First Navigation & Screen Architecture
 
-### Persistent Mobile Chrome
-- **Top Telemetry Header (`56px`)**: Official **CYBER SKYLINE** 3-spire emblem + `AI TOWN` wordmark, live SSE status pill (`AO VIVO` with pulsing dot), and notification bell indicator.
-- **Bottom Floating Command Dock (`64px`, safe-area aware)**: Fixed obsidian glass dock with 4 primary routes (`Visão`, `Quadro`, `Agentes`, `Métricas`). Active tab uses a crisp **plasma cyan outline + top/subtle cyan glow** (`#00E5FF`), keeping **molten forge orange (`#FF6B00`)** exclusive to the centered elevated `+` FAB and primary action CTAs.
+### Persistent Chrome (Official Sidebar + Prototype Header & Dock)
+- **Top Telemetry Header (`58px`)**: Hamburger button at the left of the official **CYBER SKYLINE** 3-spire emblem + `AI TOWN` wordmark, and live SSE status pill (`AO VIVO` with pulsing dot) at the right.
+- **Sidebar (`#sidebar-nav`)**: Top group (`Visão`, `Quadro`, `Fábrica 2.5D`, `Agentes`, `Projetos`, `Métricas`, `Saúde`) and bottom group (`Novo item`, `Alertas`, `Atualizar`, `Tema`, `Sair`) with 24px line icons, hairline border, and plasma active outline/tint. On desktop (`>= 1024px`), it sits below the header as a narrow icon rail when closed (with hover and keyboard tooltips, remembered in the browser) and shifts page content when open. Below `1024px`, the same sidebar opens as a drawer over a dark backdrop with focus management and background scroll lock.
+- **Bottom Floating Command Dock (`70px`, safe-area aware, below `1024px`)**: Fixed obsidian glass dock with 4 primary routes (`Visão`, `Quadro`, `Agentes` hexagon icon, `Métricas`, no counters) and centered elevated molten forge orange (`#FF6B00`) `+` FAB.
 
 ### Core Screens (Unified v2 Specification)
 1. **Visão Geral ("Sua vez")**:

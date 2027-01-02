@@ -1,7 +1,18 @@
 # AI Town Factory Dashboard — Visual Identity & React Redesign Guide (`AGENT.md`)
 
 > **Scope**: This document is the consolidated handoff specification for the **AI Town Factory** visual identity (**Acid Foundry**) and future **React** migration of `web/dashboard`.
-> **Current Status**: Design & interactive prototypes approved by the owner. **Do not implement the React migration until explicitly asked**, and when implementing, treat the files in `web/design/` as the canonical source of truth.
+> **Current Status**: Design & interactive prototypes approved by the owner. Treat the files in `web/design/` as the canonical source of truth.
+
+## 0. Prototype Fidelity Rule (Owner Decision)
+
+Every screen of the dashboard matches `web/design/acid-foundry-master-v2.html` exactly: layout, order, text, font, size, weight, case, color, gradient, glow, spacing, radius, chamfer, left rail, icon, and animation, at 390 px and on the desktop. This rule wins over `AGENT.md`, `DESIGN.md`, an issue, or an older contract when they differ from the prototype.
+
+Only three differences are accepted:
+1. The readable muted ink (`#7D8CAB` dark, `#566680` light; see `DESIGN.md`).
+2. New screens the prototype does not have (task division and agent teams), using the same components and look.
+3. The sidebar with a hamburger button (replaces the prototype top navigation items so more items and submenus fit later).
+
+What is not a difference: real data replaces sample data (nothing unknown is invented); the preview toolbar and rounded phone frame are not part of the product; light theme comes from `acid-foundry-brand-lab.html`; phone controls may use a larger invisible hit area.
 
 ---
 
@@ -44,12 +55,12 @@ All styling must consume semantic CSS custom properties (`--af-*`) so Dark Mode 
 | :--- | :--- | :--- |
 | `--af-bg-void` | `#07090E` | App canvas with subtle 24px cyan micro-grid (`rgba(0, 229, 255, 0.035)`) |
 | `--af-bg-surface` | `#0E121B` | Primary forged cards & panels |
-| `--af-bg-elevated` | `#151B28` | Nested cards, modals, active stage pills, floating bottom dock |
+| `--af-bg-elevated` | `#141B29` | Nested cards, modals, active stage pills, floating bottom dock |
 | `--af-bg-hover` | `#1C2436` | Interactive hover/pressed surfaces |
-| `--af-border-subtle` | `#20293D` | Default 1px structural hairline |
-| `--af-border-strong` | `#334361` | Focused inputs, highlighted plates |
+| `--af-border-subtle` | `#202A40` | Default 1px structural hairline |
+| `--af-border-strong` | `#324464` | Focused inputs, highlighted plates |
 | `--af-ink-primary` | `#F3F6FC` | Primary text (> 15:1 contrast on void) |
-| `--af-ink-secondary` | `#98A7C2` | Secondary copy (> 7:1 on surface) |
+| `--af-ink-secondary` | `#9AA9C4` | Secondary copy (> 7:1 on surface) |
 | `--af-ink-muted` | `#7D8CAB` (light `#566680`; see DESIGN.md) | Telemetry labels, inactive rails |
 | `--af-forge` | `#FF6B00` (hover `#FF852E`) | Primary CTAs, active fabrication energy, centered `+` FAB |
 | `--af-plasma` | `#00E5FF` (hover `#5CF0FF`) | Active AI orchestration, live conduits, active nav tab, SSE `AO VIVO` |
@@ -64,7 +75,7 @@ All styling must consume semantic CSS custom properties (`--af-*`) so Dark Mode 
 - **Telemetry / Code / Numbers**: `JetBrains Mono` (500/600, `font-variant-numeric: tabular-nums`)
 
 ### 2.4 Geometry & Motion Grammar
-- **Chamfered Foundry Silhouette**: Primary Hero cards, `"Sua vez"` urgent cards, and KPI tiles use a 12px 45° top-right chamfer (`clip-path: polygon(0 0, calc(100% - 12px) 0, 100% 12px, 100% 100%, 0 100%)`).
+- **Chamfered Foundry Silhouette**: Cards use a **10px** 45° top-right chamfer (`clip-path: polygon(0 0, calc(100% - 10px) 0, 100% 10px, 100% 100%, 0 100%)`), matching `acid-foundry-master-v2.html`.
 - **Status Edge Rails**: 3px luminous left rail reflecting live state (`--af-warn`, `--af-plasma`, `--af-crit`, `--af-acid`).
 - **Touch Targets**: Minimum `44px × 44px` on mobile.
 - **Animations**: Live telemetry radar pulse (`2.2s`), molten energy sweep (`2.8s`), animated SVG conduit dashes (`stroke-dashoffset`), SMIL/CSS 2.5D factory conveyor motion, crisp `160ms` tactile lift.
@@ -74,7 +85,9 @@ All styling must consume semantic CSS custom properties (`--af-*`) so Dark Mode 
 
 ## 3. Screen-by-Screen Functional & Visual Specification
 
-The dashboard is **mobile-first** (390px thumb-first layout with 56px top telemetry header + 64px floating bottom dock featuring `Visão`, `Quadro`, elevated molten `+` FAB, `Agentes`, `Métricas`) and scales cleanly to desktop (`>= 1024px`).
+The dashboard is **mobile-first** with a 58px top header (`hamburger`, `AI TOWN` brand, `AO VIVO` live pill) and a single sidebar (`Visão`, `Quadro`, `Fábrica 2.5D`, `Agentes`, `Projetos`, `Métricas`, `Saúde` on top; `Novo item`, `Alertas`, `Atualizar`, `Tema`, `Sair` at the bottom):
+- **Desktop (`>= 1024px`)**: persistent left rail below the header (starts closed showing 24px icons with tooltips; opens to icon + label and shifts the page content; state remembered in the browser).
+- **Phone and tablet (`< 1024px`)**: the same sidebar opens as a drawer with backdrop and scroll lock, and the 70px bottom dock keeps `Visão`, `Quadro`, elevated molten `+` FAB, `Agentes` hexagon icon, and `Métricas` (no counters).
 
 ### 3.1 Login (`#login` / unauthenticated state)
 Reference: `acid-foundry-master-v2.html` (`01 Login`)
@@ -82,7 +95,7 @@ Reference: `acid-foundry-master-v2.html` (`01 Login`)
 - **Restricted Access Module**:
   - **Do NOT render** `"Cofre Do Operador"`, `"Acesso restrito ao dono"`, or the `"Acompanhe..."` subtext.
   - Instead, display the **animated Cyberpunk Restricted Access scanner**: moving hazard micro-trim, sweeping cyan laser scanline, pulsing cyber-lock shield (`RESTRICTED ACCESS`), transitioning smoothly to an unlocked Acid Emerald state (`ACCESS GRANTED`) on successful authentication.
-- **Form**: Password field with visibility toggle + molten-orange CTA (`Entrar no painel →`), posting JSON `{ "password": "..." }` to `POST /api/v1/login`.
+- **Form**: Uppercase mono label `SENHA DO PAINEL`, password field with `Ver` / `Ocultar` toggle + molten-orange CTA (`Entrar no painel →`), posting JSON `{ "password": "..." }` to `POST /api/v1/login`. No theme button on the login screen (it follows the saved theme, defaulting to dark).
 - **Footer**: Exact text **`created by Davi Holanda`** (replaces the old `"gVisor SANDBOX · SESSÃO HTTPS · ZERO-TRUST"` footer).
 
 ### 3.2 Overview (`#overview` — Visão Geral / "Sua vez")

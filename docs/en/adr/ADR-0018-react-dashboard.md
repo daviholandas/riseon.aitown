@@ -16,6 +16,7 @@ The project is open source and is moving to a richer visual identity (**Acid Fou
 - Fonts are self-hosted through `@fontsource` (Space Grotesk 600/700, Plus Jakarta Sans 400/500/600 and JetBrains Mono 500/600; `latin` and `latin-ext` subsets only).
 - Visible strings of new components live in `src/i18n/pt-BR.ts` behind a small typed `t()` helper, ready for a second language catalog without adding an i18n library.
 - The site ships a `manifest.webmanifest` and PNG icons so phones can install it full screen. There is no service worker and no offline cache of factory data.
+- Shell and login follow `web/design/acid-foundry-master-v2.html` (see the fidelity rule in `web/design/AGENT.md`). By owner decision, navigation uses a single sidebar toggled by the header hamburger button (narrow icon rail when closed, shifting content when open on desktop; overlay drawer below 1024 px alongside the prototype bottom dock). The login screen has no theme button and follows the saved theme (dark by default).
 
 ## Why now
 
