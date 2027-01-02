@@ -40,7 +40,7 @@ const VIEWS = [
   { name: 'overview', hash: '#overview', ready: `document.querySelector('#owner-turn-heading')` },
   { name: 'board', hash: '#board', ready: `document.querySelectorAll('.board-stage-pill').length === 8` },
   { name: 'detail', hash: '#item/octo-org/example/102', ready: `document.querySelector('#vs-heading')` },
-  { name: 'agents', hash: '#agents', ready: `document.querySelector('.agent-card')` },
+  { name: 'agents', hash: '#agents', ready: `document.querySelector('.agents-team')` },
   { name: 'metrics', hash: '#metrics', ready: `document.querySelector('.hero-metric-num')` },
   { name: 'health', hash: '#health', ready: `document.querySelector('#health-repaired-heading')` },
 ];

@@ -14,6 +14,7 @@ export const taskTeam = {
   'team.division.agentsAllHint': 'Nenhum selecionado = toda a equipe.',
   'team.division.agentsAll': 'Toda a equipe',
   'team.division.agentsEmpty': 'Nenhum agente de engenharia disponível.',
+  'team.division.agentsUnknown': 'A lista de agentes ainda não chegou.',
   'team.division.agentReady': 'Pronto',
   'team.division.agentUnavailable': 'Indisponível',
   'team.division.save': 'Salvar',

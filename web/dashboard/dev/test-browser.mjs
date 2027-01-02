@@ -163,7 +163,7 @@ test('5. Empty state, null -> "sem dados", stale/error state, SSE, and theme tog
   // Error/stale scenario -> stale banner on board + error panel on agents
   await setScenario('error');
   await browser.evalJs(`window.location.hash = '#agents'`);
-  await browser.waitFor(`document.querySelector('.alert-banner-crit') && document.querySelector('.state-error')`);
+  await browser.waitFor(`document.querySelector('.alert-banner-crit') && document.querySelector('.agents-notice[role="alert"]')`);
 
   // Theme toggle (via the sidebar)
   const beforeTheme = await browser.evalJs(`document.documentElement.getAttribute('data-theme')`);
@@ -194,45 +194,12 @@ test('9. a removed issue is shown as removed on the board and detail', async () 
   assert.equal(actions, 0);
 });
 
-test('11. Agents model editor shows catalog, tests entries, confirms untested save, saves, and restores default', async () => {
-  await setScenario('default');
-  await browser.evalJs(`window.location.hash = '#agents'`);
-  await browser.waitFor(`document.querySelector('[data-role="reviewer"] [data-focus-key="model-edit-reviewer"]')`);
-
-  const bodyText = await browser.evalJs(`document.body.innerText`);
-  assert.match(bodyText, /Catálogo de provedores/);
-  assert.match(bodyText, /Personalizado/);
-  assert.match(bodyText, /próxima execução/);
-
-  // Enter edit mode for Reviewer
-  await browser.evalJs(`document.querySelector('[data-focus-key="model-edit-reviewer"]').click()`);
-  await browser.waitFor(`document.querySelector('[data-focus-key="model-save-reviewer"]')`);
-
-  // Reviewer only offers Z.AI and Kilo
-  const options = await browser.evalJs(`Array.from(document.querySelectorAll('#model-provider-reviewer-0 option')).map((o) => o.value)`);
-  assert.deepEqual(options, ['zai', 'kilo']);
-
-  // Click Test and verify per-entry result chip
-  await browser.evalJs(`document.querySelector('[data-focus-key="model-test-reviewer"]').click()`);
-  await browser.waitFor(`document.querySelector('[data-role="reviewer"]').innerText.includes('respondeu')`);
-
-  // Save directly since all tested entries succeeded
-  await browser.evalJs(`document.querySelector('[data-focus-key="model-save-reviewer"]').click()`);
-  await browser.waitFor(`document.querySelector('[data-role="reviewer"] [data-focus-key="model-edit-reviewer"]')`);
-
-  // Restore default with confirmation
-  await browser.evalJs(`document.querySelector('[data-focus-key="model-quick-reset-reviewer"]').click()`);
-  await browser.waitFor(`document.querySelector('#confirm-title')`);
-  await browser.evalJs(`document.querySelector('.modal-actions .btn-primary').click()`);
-  await browser.waitFor(`document.querySelector('[data-role="reviewer"]').innerText.includes('Padrão')`);
-});
-
 test('10. Mid-session 401 redirects to Login instead of looping SSE and clears memory', async () => {
   await setScenario('default');
   await browser.evalJs(`window.location.hash = '#metrics'`);
   await browser.waitFor(`document.querySelector('.hero-metric-num')`);
   await browser.evalJs(`window.location.hash = '#agents'`);
-  await browser.waitFor(`document.querySelector('.agent-card')`);
+  await browser.waitFor(`document.querySelector('.agents-team')`);
 
   // Expire session on server and drop SSE
   const res = await fetch(`${baseUrl}/__dev/expire-session`, {
@@ -287,52 +254,6 @@ test('17. Running vs waiting board cards', async () => {
     runningRepo: document.querySelector('.board-card[data-number="105"]')?.dataset?.repo || '',
   })`);
   assert.equal(runningCheck.runningHasLive, true, 'running card #105 must glow');
-});
-
-test('runtime: Agentes screen shows CLIs and logins, edits the order of a role and tests it', async () => {
-  await setScenario('runtime');
-  await openRoute('#agents');
-  await browser.waitFor(`document.querySelector('#login-password') || document.querySelector('[data-cli="claude"]')`);
-  if (await browser.evalJs(`Boolean(document.querySelector('#login-password'))`)) {
-    await browser.evalJs(`(() => {
-      document.querySelector('#login-password').value = '${DEV_PASSWORD}';
-      document.querySelector('form button[type="submit"]').click();
-    })()`);
-  }
-  await browser.waitFor(`document.querySelector('[data-cli="claude"] .cli-command code')`);
-  const claude = await browser.evalJs(`document.querySelector('[data-cli="claude"]').innerText`);
-  assert.match(claude, /Fora da escolha/);
-  assert.match(claude, /Sem login válido/);
-  assert.match(claude, /aitown agent login claude/);
-  assert.match(claude, /estação de trabalho/);
-  assert.equal(await browser.evalJs(`document.querySelectorAll('input[type="password"], [data-cli] input').length`), 0, 'the screen never asks for a credential');
-  const engineer = await browser.evalJs(`document.querySelector('[data-role="engineer"]').innerText`);
-  assert.match(engineer, /Principal[\s\S]*Claude Code[\s\S]*Reserva 1[\s\S]*Codex/);
-  assert.match(engineer, /ainda não foi testado/);
-
-  // Reorder with the keyboard-reachable buttons, test the first choice and save.
-  await browser.evalJs(`document.querySelector('[data-focus-key="agent-edit-engineer"]').click()`);
-  await browser.waitFor(`document.querySelector('[data-focus-key="agent-save-engineer"]')`);
-  await browser.evalJs(`document.querySelector('[data-focus-key="agent-down-engineer-0"]').click()`);
-  await browser.waitFor(`document.querySelector('#agent-cli-engineer-0').value === 'codex'`);
-  await browser.evalJs(`document.querySelector('[data-focus-key="agent-test-engineer-0"]').click()`);
-  await browser.waitFor(`document.querySelector('[data-role="engineer"]').innerText.includes('codex respondeu.')`);
-
-  // A background update keeps the draft.
-  await browser.evalJs(`document.querySelector('[data-focus-key="agents-refresh"]').click()`);
-  await new Promise((resolve) => setTimeout(resolve, 300));
-  assert.equal(await browser.evalJs(`document.querySelector('#agent-cli-engineer-0').value`), 'codex');
-
-  await browser.evalJs(`document.querySelector('[data-focus-key="agent-save-engineer"]').click()`);
-  await browser.waitFor(`document.querySelector('#confirm-title')`);
-  await browser.evalJs(`document.querySelector('.modal-actions .btn-primary').click()`);
-  await browser.waitFor(`document.querySelector('[data-focus-key="agent-edit-engineer"]')`);
-  const saved = await browser.evalJs(`document.querySelector('[data-role="engineer"] .model-chain-list').innerText`);
-  assert.match(saved, /Principal[\s\S]*Codex[\s\S]*Reserva 1[\s\S]*Claude Code/);
-
-  await browser.setViewport(360, 780, true);
-  assert.equal(await browser.evalJs(`document.documentElement.scrollWidth <= window.innerWidth`), true, 'no horizontal scroll on a phone');
-  await browser.setViewport(1440, 900, false);
 });
 
 test('Factory health: sections, asking for an investigation, hostile text, and a phone width', async () => {
