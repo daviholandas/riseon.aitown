@@ -59,7 +59,7 @@ concurrency:
 jobs:
   build-scan:
     name: build + scan (${{ matrix.image }})
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     strategy:
       fail-fast: false
       matrix:
@@ -200,7 +200,7 @@ jobs:
     name: publish + sign (${{ matrix.image }})
     needs: build-scan
     if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     environment: image-signing # deployment environment: BRIGHT_COSIGN_KEY / BRIGHT_COSIGN_PASSWORD, branches limited to main
     permissions:
       contents: read
