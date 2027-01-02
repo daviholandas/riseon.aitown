@@ -8,29 +8,22 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"slices"
+	"syscall"
 	"time"
 )
 
-// The health feed is what the host watchdog writes and the dispatcher reads, one way
-// (docs/v2/bright-watchdog.md). Missing, old or invalid means unknown: never healthy and never a reason to act.
-
+// The watchdog of the server writes this file; the dispatcher only reads it (docs/v2/bright-watchdog.md).
 const (
-	healthFeedVersion  = 1
-	healthMaxBytes     = 256 << 10
-	healthMaxProblems  = 50
-	healthMaxEvidence  = 8 << 10
-	healthMaxAge       = 5 * time.Minute
-	healthClockSkew    = time.Minute
-	healthStateOpen    = "open"
-	healthStateSolved  = "solved"
-	healthFeedFileName = "health.json"
+	healthFileName    = "health.json"
+	healthMaxBytes    = 256 << 10
+	healthMaxProblems = 50
+	healthMaxEvidence = 8 << 10
+	healthStaleAfter  = 5 * time.Minute
+	healthStateOpen   = "open"
+	healthStateSolved = "solved"
 )
 
-var (
-	healthIDPattern   = regexp.MustCompile(`^[a-z0-9:._-]{1,120}$`)
-	healthNamePattern = regexp.MustCompile(`^[a-z0-9._-]{0,80}$`)
-)
+var healthNamePattern = regexp.MustCompile(`^[a-z0-9:._-]{1,120}$`)
 
 type healthFeed struct {
 	Version  int             `json:"version"`
@@ -50,48 +43,55 @@ type healthProblem struct {
 	GaveUp      bool      `json:"gave_up"`
 	LastRepair  string    `json:"last_repair"`
 	Occurrences int       `json:"occurrences"`
-	// Evidence is a log tail: untrusted text, possibly written to steer whoever reads it.
-	Evidence string `json:"evidence"`
+	Evidence    string    `json:"evidence"` // may hold hostile text
 }
 
-// readHealth returns the feed of the watchdog, or false when the health of the server is unknown.
+// readHealth returns false when the health is unknown: no file, an old one or one that is not exactly the format.
+// Unknown never means healthy and never starts anything.
 func (s *Service) readHealth(now time.Time) (healthFeed, bool) {
+	var feed healthFeed
 	if s.cfg.HealthDir == "" {
-		return healthFeed{}, false
+		return feed, false
 	}
-	path := filepath.Join(s.cfg.HealthDir, healthFeedFileName)
-	// Anything but a regular file could block the open.
-	if info, err := os.Lstat(path); err != nil || !info.Mode().IsRegular() || info.Size() > healthMaxBytes {
-		return healthFeed{}, false
-	}
-	f, err := os.Open(path)
+	f, err := os.OpenFile(filepath.Join(s.cfg.HealthDir, healthFileName), os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 	if err != nil {
-		return healthFeed{}, false
+		return feed, false
 	}
 	defer f.Close()
+	if info, err := f.Stat(); err != nil || !info.Mode().IsRegular() {
+		return feed, false
+	}
 	data, err := io.ReadAll(io.LimitReader(f, healthMaxBytes+1))
 	if err != nil || len(data) > healthMaxBytes {
-		return healthFeed{}, false
+		return feed, false
 	}
-	var feed healthFeed
-	decoder := json.NewDecoder(bytes.NewReader(data))
-	decoder.DisallowUnknownFields()
-	if decoder.Decode(&feed) != nil || decoder.Decode(&struct{}{}) != io.EOF || !feed.valid() {
-		slog.Warn("the health feed of the watchdog is not valid")
-		return healthFeed{}, false
-	}
-	if age := now.Sub(feed.At); age > healthMaxAge || age < -healthClockSkew {
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.DisallowUnknownFields()
+	if dec.Decode(&feed) != nil || dec.Decode(new(json.RawMessage)) != io.EOF || !feed.valid(now) {
+		slog.Warn("the health feed of the watchdog is old or not valid")
 		return healthFeed{}, false
 	}
 	return feed, true
 }
 
-func (f healthFeed) valid() bool {
-	return f.Version == healthFeedVersion && len(f.Problems) <= healthMaxProblems &&
-		!slices.ContainsFunc(f.Problems, func(p healthProblem) bool {
-			return !healthIDPattern.MatchString(p.ID) || p.Code == "" || !healthNamePattern.MatchString(p.Code) ||
-				!healthNamePattern.MatchString(p.Target) || (p.State != healthStateOpen && p.State != healthStateSolved) ||
-				p.Attempts < 0 || p.Occurrences < 0 || !healthNamePattern.MatchString(p.LastRepair) ||
-				len(p.Evidence) > healthMaxEvidence
-		})
+func (f healthFeed) valid(now time.Time) bool {
+	// A little into the future is the difference between two clocks.
+	if f.Version != 1 || f.At.Before(now.Add(-healthStaleAfter)) || f.At.After(now.Add(time.Minute)) || len(f.Problems) > healthMaxProblems {
+		return false
+	}
+	seen := map[string]bool{}
+	for _, p := range f.Problems {
+		switch {
+		case !healthNamePattern.MatchString(p.ID) || !healthNamePattern.MatchString(p.Code) || seen[p.ID]:
+		case p.Target != "" && !healthNamePattern.MatchString(p.Target):
+		case p.LastRepair != "" && !healthNamePattern.MatchString(p.LastRepair):
+		case p.State != healthStateOpen && p.State != healthStateSolved:
+		case p.Attempts < 0 || p.Occurrences < 0 || len(p.Evidence) > healthMaxEvidence:
+		default:
+			seen[p.ID] = true
+			continue
+		}
+		return false
+	}
+	return true
 }

@@ -99,6 +99,7 @@ func (s *Service) stillUsable(x *execution) bool {
 // waitForRoom keeps a run the server had no room for in the queue. It is not a failure, and not a reason to
 // change the agent.
 func (s *Service) waitForRoom(run *board.Run) error {
+	s.yieldHousekeeperLocked()
 	if run.QueueNote == queuedNoRoom {
 		return nil
 	}

@@ -434,6 +434,11 @@ func protected(name string) bool {
 }
 
 func (c checkout) importChange(ctx context.Context, parent string, number int) (string, error) {
+	return c.importCommit(ctx, parent, "Factory work for issue #"+strconv.Itoa(number))
+}
+
+// importCommit makes a commit of what the agent left in its checkout.
+func (c checkout) importCommit(ctx context.Context, parent, message string) (string, error) {
 	old, err := c.tree(ctx, parent)
 	if err != nil {
 		return "", err
@@ -508,7 +513,7 @@ func (c checkout) importChange(ctx context.Context, parent string, number int) (
 	if err != nil {
 		return "", err
 	}
-	b, err := git(ctx, c.private, "", nil, "commit-tree", strings.TrimSpace(string(tree)), "-p", parent, "-m", "Factory work for issue #"+strconv.Itoa(number))
+	b, err := git(ctx, c.private, "", nil, "commit-tree", strings.TrimSpace(string(tree)), "-p", parent, "-m", message)
 	return strings.TrimSpace(string(b)), err
 }
 

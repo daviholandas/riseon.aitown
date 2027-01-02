@@ -86,6 +86,9 @@ func run() error {
 		}
 	}
 	cfg.StaticDir = env("DISPATCHER_STATIC", "/srv/dashboard")
+	// Optional: the health feed of the watchdog, and the installed commit.
+	cfg.HealthDir = os.Getenv("DISPATCHER_HEALTH_DIR")
+	cfg.Revision = os.Getenv("DISPATCHER_REVISION")
 	cfg.MetricsToken = os.Getenv("DISPATCHER_METRICS_TOKEN")
 	cfg.NotifyKey = os.Getenv("DISPATCHER_NOTIFY_KEY")
 	key, err := os.ReadFile(env("DISPATCHER_APP_KEY", "/run/secrets/dispatcher-app.pem"))

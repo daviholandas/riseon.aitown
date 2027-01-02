@@ -67,6 +67,9 @@ type Config struct {
 	FactoryCISHA  string `yaml:"factory_ci_sha,omitempty"`
 	// FactoryRepo is the repository of the factory itself. The App may reach it, but it is never a project.
 	FactoryRepo string `yaml:"factory_repo,omitempty"`
+	// HealthDir holds the health feed of the watchdog. Revision is the installed commit, when known.
+	HealthDir string `yaml:"-"`
+	Revision  string `yaml:"-"`
 }
 
 type Service struct {
@@ -1211,6 +1214,8 @@ func (s *Service) Tick(ctx context.Context) {
 	}
 	s.publishView(finalCards, unreadable)
 	s.mu.Unlock()
+	// After every task had its chance to start: they come first.
+	s.tickHousekeeper(ctx)
 	if tickWake {
 		s.signalWake()
 	}
@@ -1274,6 +1279,9 @@ func (s *Service) cleanOrphanCheckouts() {
 		for _, id := range r.VanishedRuns {
 			keep[id] = true
 		}
+	}
+	if h := s.state.data.Housekeeper; h != nil && h.Run != nil {
+		keep[h.Run.ID] = true
 	}
 	if s.prepareStore != nil {
 		for id := range s.prepareStore.activeCheckoutIDs() {
@@ -1432,6 +1440,9 @@ func (s *Service) admits(prepActive, prepPrev int, reserve int64) bool {
 				}
 			}
 		}
+	}
+	if h := s.state.data.Housekeeper; h != nil && h.Run != nil && h.Run.Day != day {
+		carry += s.cfg.RunTokenReserve
 	}
 	b := s.state.data.Days[day]
 	if !s.agentMode() && (active >= s.cfg.Concurrent || b.Runs >= s.cfg.DailyRuns) {
@@ -2175,6 +2186,9 @@ func (s *Service) routeRuns() {
 				s.routes.add(run.ID)
 			}
 		}
+	}
+	if h := s.state.data.Housekeeper; h != nil && h.Run != nil {
+		s.routes.add(h.Run.ID)
 	}
 	for _, r := range s.prepareStore.data.Records {
 		if r == nil {

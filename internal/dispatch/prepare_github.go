@@ -49,6 +49,15 @@ func isTokenPermissionMissingMsg(body []byte) bool {
 // so normal operations never hold workflows permission and missing permission is
 // detected cleanly before creating any branch or commit.
 func (g *GitHub) workflowsToken(ctx context.Context, repo string) (string, error) {
+	return g.limitedToken(ctx, repo, "#workflows", map[string]string{
+		"contents":      "write",
+		"pull_requests": "write",
+		"workflows":     "write",
+	})
+}
+
+// limitedToken is an installation token of one repository with only the given permissions.
+func (g *GitHub) limitedToken(ctx context.Context, repo, purpose string, permissions map[string]string) (string, error) {
 	if !validRepo(repo) {
 		return "", errors.New("invalid repository")
 	}
@@ -58,7 +67,7 @@ func (g *GitHub) workflowsToken(ctx context.Context, repo string) (string, error
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	now := time.Now()
-	cacheKey := repo + "#workflows"
+	cacheKey := repo + purpose
 	if token := g.tokens[cacheKey]; now.Add(5 * time.Minute).Before(token.Expires) {
 		return token.Value, nil
 	}
@@ -79,14 +88,7 @@ func (g *GitHub) workflowsToken(ctx context.Context, repo string) (string, error
 	if override := g.repoInstallations[repo]; override != "" {
 		instID = override
 	}
-	payload, err := json.Marshal(map[string]any{
-		"repositories": []string{name},
-		"permissions": map[string]string{
-			"contents":      "write",
-			"pull_requests": "write",
-			"workflows":     "write",
-		},
-	})
+	payload, err := json.Marshal(map[string]any{"repositories": []string{name}, "permissions": permissions})
 	if err != nil {
 		return "", err
 	}
@@ -108,7 +110,7 @@ func (g *GitHub) workflowsToken(ctx context.Context, repo string) (string, error
 		return "", errors.New("could not read GitHub response")
 	}
 	if resp.StatusCode == http.StatusUnprocessableEntity || resp.StatusCode == http.StatusForbidden {
-		if isTokenPermissionMissingMsg(body) {
+		if purpose == "#workflows" && isTokenPermissionMissingMsg(body) {
 			return "", errWorkflowsPermission
 		}
 	}
@@ -152,6 +154,7 @@ func (g *GitHub) gitDataRequest(ctx context.Context, repo, token, method, endpoi
 		g.mu.Lock()
 		delete(g.tokens, repo)
 		delete(g.tokens, repo+"#workflows")
+		delete(g.tokens, repo+factoryPurpose)
 		g.mu.Unlock()
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {

@@ -192,7 +192,8 @@ type diskState struct {
 	Days        map[string]budget
 	Notify      *notifyState `json:"Notify,omitempty"`
 	// AgentHolds keeps agents out of the queue after quota, login and provider failures.
-	AgentHolds map[string]agentHold `json:",omitempty"`
+	AgentHolds  map[string]agentHold `json:",omitempty"`
+	Housekeeper *housekeeperState    `json:",omitempty"`
 }
 
 type stateFile struct {

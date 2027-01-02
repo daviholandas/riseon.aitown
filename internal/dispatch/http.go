@@ -182,6 +182,8 @@ func (s *Service) Handler() http.Handler {
 	mux.HandleFunc("POST /api/v1/preparations/{owner}/{repo}/cancel", s.cancelPreparation)
 	mux.HandleFunc("GET /api/v1/stream", s.stream)
 	mux.HandleFunc("GET /api/v1/metrics", s.metrics)
+	mux.HandleFunc("GET /api/v1/health/factory", s.getFactoryHealth)
+	mux.HandleFunc("POST /api/v1/health/factory/investigate", s.postInvestigate)
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, _ *http.Request) { fail(w, 404, "Rota não encontrada.") })
 	mux.Handle("/", http.FileServerFS(os.DirFS(s.cfg.StaticDir)))
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
