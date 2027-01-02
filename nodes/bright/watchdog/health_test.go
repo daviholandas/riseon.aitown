@@ -243,3 +243,23 @@ func TestDiskRepairEscalatesToTheWholeBuildCache(t *testing.T) {
 		t.Fatalf("disk incident: %+v", s.Incidents)
 	}
 }
+
+// The dispatcher's reader is tested against this same file, so the two sides cannot drift apart unseen.
+func TestHealthFeedMatchesTheFileTheDispatcherReads(t *testing.T) {
+	now := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	s := newState()
+	s.Incidents = map[string]*incident{
+		"container-stopped:hermes": {Code: "container-stopped", Target: "hermes", Open: true, Since: now.Add(-time.Hour),
+			Attempts: 2, Repairable: true, GaveUp: true, LastRepair: "restart", Evidence: "panic: <nil>\n", Openings: []time.Time{now}},
+		"disk": {Code: "disk", Since: now.Add(-2 * time.Hour), SolvedAt: now.Add(-time.Hour), Attempts: 1, Repairable: true,
+			LastRepair: "prune", Openings: []time.Time{now, now}},
+	}
+	got, err := s.healthFeed(now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, err := os.ReadFile("../../../internal/dispatch/testdata/health.json")
+	if err != nil || string(got) != string(want) {
+		t.Fatalf("feed changed (%v):\n%s", err, got)
+	}
+}
