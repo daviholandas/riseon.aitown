@@ -1,7 +1,7 @@
 # orders (staging): a worker with a PostgreSQL database. Its networks are private to this app and environment.
 services:
   worker:
-    image: docker.io/library/busybox:1.37.0-musl@sha256:ab3c17bffe320906cb217e1ef8d840a2c188a4a133b53216f6f10acb6360981d
+    image: docker.io/library/busybox:1.38.0-musl@sha256:d08c8fa1bd2ff48a2e28bab531d5076edf66eed42730a526557206210ebe529c
     restart: unless-stopped
     user: "65534:65534"
     command: ["sh", "-c", "while true; do date > /tmp/heartbeat; sleep 5; done"]
