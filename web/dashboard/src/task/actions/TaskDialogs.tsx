@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useRef, useState } from 'react';
 import {
   PRIORITIES,
   PROJECT_PAUSED_RESUME_NOTE,
@@ -9,9 +9,7 @@ import {
   isClosed,
   isProjectPaused,
   itemKey,
-  renderSafeMarkdown,
   sanitizeSingleLine,
-  sanitizeText,
   stageLabel,
   state,
   type Stage,
@@ -19,6 +17,7 @@ import {
 } from '../../../js/app/shell.js';
 import { t } from '../../i18n';
 import { Dialog } from '../../ui/Dialog';
+import { Markdown } from '../../ui/Markdown';
 import { RESERVED_MARKERS, splitTaskBody, stripGeneratedBlocks } from '../body';
 
 const encoder = new TextEncoder();
@@ -29,16 +28,6 @@ function hasReservedMarker(text: string): boolean {
 
 function utf8Len(text: string): number {
   return encoder.encode(text).length;
-}
-
-function SafeMarkdown({ text }: { text: string }) {
-  const ref = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    const el = ref.current;
-    if (!el) return;
-    el.replaceChildren(renderSafeMarkdown(sanitizeText(text)));
-  }, [text]);
-  return <div ref={ref} className="markdown-body" />;
 }
 
 function MoveDialog({ task, pending, onClose }: { task: TaskDetail; pending: boolean; onClose: () => void }) {
@@ -308,7 +297,7 @@ function ApproveDialog({ task, pending, onClose }: { task: TaskDetail; pending: 
       <div className="ta-approve-preview" tabIndex={0} aria-label={t('taskActions.approvePreviewLabel')}>
         <h3>{sanitizeSingleLine(task.title)}</h3>
         {previewBody ? (
-          <SafeMarkdown text={previewBody} />
+          <Markdown text={previewBody} />
         ) : (
           <p className="owner-card-copy">{t('taskActions.approveEmptyBody')}</p>
         )}

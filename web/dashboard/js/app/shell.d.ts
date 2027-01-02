@@ -63,6 +63,7 @@ export interface BoardItem {
   type?: string | null;
   priority?: string | null;
   sensitive?: boolean;
+  merged?: boolean;
   blocked?: boolean;
   removed?: boolean;
   closed?: unknown;
@@ -270,14 +271,25 @@ export interface BoardData {
   notifications?: unknown;
 }
 
+export interface HealthRow {
+  fingerprint: string; title: string; detail?: string; action?: string; pull_url?: string; pull_closed?: boolean;
+  since?: string; at?: string; repair_text?: string; investigation?: string; status?: string; open?: boolean;
+  failure?: string; not_published?: string; can_investigate?: boolean; tasks?: { repo: string; number: number }[];
+  diagnosis?: { confidence?: string; cause?: string; fix_summary?: string; fix?: string; owner_action?: string; evidence?: { where: string; detail: string }[] };
+}
+export interface HealthData {
+  feed_known: boolean; open?: HealthRow[]; waiting?: HealthRow[]; cases?: HealthRow[]; repaired?: HealthRow[];
+  solved_alone_30d?: number | null; solved_since?: string; investigator?: { available?: boolean; used_today?: number; per_day?: number; reason?: string };
+}
 export const state: {
+  health: { data: HealthData | null; loading: boolean; error: string | null; pending: string | null };
   auth: 'checking' | 'unauthenticated' | 'authenticated';
   theme: 'light' | 'dark';
   route: { view: View; repo: string | null; number: number | null; section?: TaskSection | null };
   sseStatus: SseStatus;
   board: { data: BoardData | null; loading: boolean; error: string | null };
-  projects: { data: { projects?: Project[] } | null };
   metrics: { loading: boolean; error: string | null; data: MetricsData | null; days: number; repo: string; appliedFilter?: { days: number; repo: string } };
+  projects: { data: { projects?: Project[] } | null; loading: boolean; error: string | null };
   /** Percentage of tasks merged without a correction of the owner. null without data. */
   autonomy: number | null;
   detail: { data: TaskDetail | null; loading: boolean; error: string | null; key: string | null };
@@ -333,6 +345,9 @@ export interface Filters {
 export const actions: {
   loadMetrics(silent?: boolean): Promise<void>;
   setMetricsFilter(filter: { days?: number; repo?: string }): Promise<void>;
+  loadHealth(silent?: boolean): Promise<void>;
+  loadProjects(silent?: boolean): Promise<void>;
+  investigate(fingerprint: string): Promise<void>;
   navigate(view: View): void;
   openFactory(): void;
   openCreateModal(): void;
@@ -384,7 +399,11 @@ export const OWNER_ACTION_LABELS: Record<string, string>;
 export const CLI_LABELS: Record<string, string>;
 export const AWAITING_OWNER_MERGE_CHIP: string;
 
-export const api: { login(password: string): Promise<unknown> };
+export const api: {
+  login(password: string): Promise<unknown>;
+  createItem(payload: { repo: string; title: string; body: string; type: string; priority: string }): Promise<{ number: number }>;
+};
+export function showToast(message: string, tone?: string): void;
 
 export class ApiError extends Error {
   status: number;

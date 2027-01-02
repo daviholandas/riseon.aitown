@@ -1,3 +1,16 @@
 export const health = {
-  'health.title': 'Saúde da Factory',
+  'health.title': 'Saúde da Factory', 'health.eyebrow': 'FÁBRICA & REPAROS',
+  'health.refresh': 'Atualizar', 'health.loading': 'Carregando a saúde da factory…',
+  'health.unknown': 'Estado do servidor desconhecido: o watchdog não enviou dados recentes. Isso não quer dizer que está tudo bem.',
+  'health.open': 'Abertos agora', 'health.waiting': 'Aguardam você', 'health.solved': 'Resolvidos sem você (30 dias)',
+  'health.cases': 'O que o Housekeeper encontrou', 'health.repaired': 'Reparado sozinho',
+  'health.noneOpen': 'Nenhum problema aberto', 'health.unknownState': 'Estado desconhecido',
+  'health.noneWaiting': 'Nenhuma ação aguardando você', 'health.noneCases': 'Nenhuma investigação', 'health.noneRepaired': 'Nada nos últimos 30 dias',
+  'health.investigate': 'Investigar', 'health.again': 'Investigar de novo', 'health.pending': 'Pedindo…',
+  'health.queued': 'Na fila para investigar', 'health.running': 'Investigando', 'health.diagnosed': 'Diagnóstico pronto', 'health.failed': 'Investigação falhou',
+  'health.confidenceLow': 'Confiança baixa', 'health.confidenceMedium': 'Confiança média', 'health.confidenceHigh': 'Confiança alta',
+  'health.problemOpen': 'Problema aberto', 'health.problemClosed': 'Problema encerrado', 'health.cause': 'Causa',
+  'health.fix': 'Correção proposta', 'health.action': 'O que fazer', 'health.ownerOnly': 'Só você pode resolver.', 'health.noFix': 'Nenhuma mudança proposta.',
+  'health.evidence': 'Ver evidências', 'health.noPr': 'Sem pull request: {reason}', 'health.openPr': 'Abrir o pull request', 'health.closedPr': 'Pull request fechado',
+  'health.since': 'Desde {date}', 'health.counting': 'contando desde {date}', 'health.investigations': 'Investigações hoje: {used} de {limit}', 'health.returned': 'voltou sozinho',
 } as const;

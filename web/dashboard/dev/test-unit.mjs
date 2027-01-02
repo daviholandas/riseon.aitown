@@ -37,7 +37,6 @@ import {
   summarizeTrace,
 } from '../js/format.js';
 import { renderSafeMarkdown } from '../js/markdown.js';
-import { renderHealthView } from '../js/views/health.js';
 import { validateDraftChain } from '../js/views/agents.js';
 import { computeLayout } from '../src/task/floor/layout.ts';
 import { agentLabel, layoutPlanParts, orderPlanParts, partWaitLines, waitReasonLabel } from '../src/task/plan.ts';
@@ -636,44 +635,6 @@ test('failure mapping of the token and memory limits, and when the owner has to 
   assert.equal(isAwaitingOwnerMerge(prItem), true);
   assert.equal(awaitingOwnerMergeMessage(prItem), 'Aguardando você: revise e faça o merge do PR #207 no GitHub.');
   assert.equal(isAwaitingOwnerMerge({ ...prItem, blocked: true }), false);
-});
-
-test('factory health shows an unknown state as unknown, never as healthy', () => {
-  const state = {
-    health: {
-      loading: false, error: null, pending: null,
-      data: {
-        feed_known: false, open: [], repaired: [], cases: [], waiting: [], solved_alone_30d: null, solved_since: null,
-        investigator: { available: false, reason: 'O repositório da factory não está configurado.' },
-      },
-    },
-  };
-  const text = nodeText(withFakeDoc(() => renderHealthView(state, {})));
-  assert.match(text, /Estado do servidor desconhecido/);
-  assert.match(text, /sem dados/);
-  assert.match(text, /não está configurado/);
-  assert.doesNotMatch(text, /Nenhum problema aberto/);
-});
-
-test('factory health renders hostile text as text and links only https', () => {
-  const hostile = '<img src=x onerror=alert(1)>';
-  const state = {
-    health: {
-      loading: false, error: null, pending: null,
-      data: {
-        feed_known: true, repaired: [], waiting: [{ title: hostile, action: 'Revise.', pull_url: 'javascript:alert(1)' }],
-        open: [{ fingerprint: 'a', title: hostile, detail: 'Falhou.', tasks: [], investigation: '', can_investigate: true }],
-        cases: [{
-          fingerprint: 'b', title: 'x', status: 'diagnosed', open: false, can_investigate: false, pull_url: 'javascript:alert(2)',
-          diagnosis: { cause: hostile, confidence: 'low', fix: 'none', fix_summary: '', owner_action: '', evidence: [{ where: hostile, detail: hostile }] },
-        }],
-        solved_alone_30d: 0, solved_since: null, investigator: { available: true, used_today: 1, per_day: 3 },
-      },
-    },
-  };
-  const nodes = collectNodes(withFakeDoc(() => renderHealthView(state, { investigate() {} })));
-  assert.equal(nodes.filter((n) => n.tagName === 'img' || n.tagName === 'a').length, 0);
-  assert.equal(nodes.filter((n) => n.tagName === 'button' && n.dataset?.fingerprint === 'a').length, 1);
 });
 
 test('pickActiveTask picks latest running/queued task, else last task with a run, else null', () => {

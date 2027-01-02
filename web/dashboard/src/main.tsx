@@ -13,6 +13,7 @@ import './styles/login.css';
 import './styles/task.css';
 import './styles/task-runs.css';
 import './styles/task-actions.css';
+import './styles/toasts.css';
 import './styles/task-team.css';
 import './styles/agents.css';
 import './styles/projects.css';

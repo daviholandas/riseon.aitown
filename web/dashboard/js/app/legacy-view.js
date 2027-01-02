@@ -2,12 +2,9 @@
 
 import { state } from '../state.js';
 import { renderAgentsView } from '../views/agents.js';
-import { renderHealthView } from '../views/health.js';
 import { renderProjectsView } from '../views/projects.js';
 import { actions } from './actions/index.js';
 
 export function renderLegacyView() {
-  if (state.route.view === 'agents') return renderAgentsView(state, actions);
-  if (state.route.view === 'projects') return renderProjectsView(state, actions);
-  return renderHealthView(state, actions);
+  return state.route.view === 'agents' ? renderAgentsView(state, actions) : renderProjectsView(state, actions);
 }

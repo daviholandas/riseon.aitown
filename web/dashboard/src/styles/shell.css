@@ -481,9 +481,6 @@ body.drawer-open {
     padding-bottom: calc(106px + env(safe-area-inset-bottom));
   }
 
-  .app-shell:has(.dock) ~ .toast-region {
-    bottom: calc(88px + env(safe-area-inset-bottom));
-  }
 }
 
 @media (max-width: 640px) {

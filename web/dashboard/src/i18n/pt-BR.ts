@@ -1,5 +1,6 @@
 import { agents } from './pt-BR-agents';
 import { metrics } from './pt-BR-metrics';
+import { dialogs } from './pt-BR-dialogs';
 import { health } from './pt-BR-health';
 import { projects } from './pt-BR-projects';
 import { task } from './pt-BR-task';
@@ -12,6 +13,7 @@ export const ptBR = {
   ...agents,
   ...metrics,
   ...health,
+  ...dialogs,
   ...projects,
   ...task,
   ...taskRuns,

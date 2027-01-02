@@ -10,11 +10,12 @@ interface DialogProps {
   children: ReactNode;
   footer?: ReactNode;
   describedBy?: string;
+  kind?: string;
 }
 
 // Dialog wraps the native <dialog> element with modal focus trapping, focus restoration, Escape/backdrop close,
 // and an inline error banner for server refusals.
-export function Dialog({ title, onClose, error, busy = false, children, footer, describedBy }: DialogProps) {
+export function Dialog({ title, onClose, error, busy = false, children, footer, describedBy, kind }: DialogProps) {
   const ref = useRef<HTMLDialogElement>(null);
   const pressedOnBackdrop = useRef(false);
   const onCloseRef = useRef(onClose);
@@ -50,6 +51,7 @@ export function Dialog({ title, onClose, error, busy = false, children, footer, 
     <dialog
       ref={ref}
       className="ta-dialog"
+      data-dialog-kind={kind}
       aria-labelledby={titleId}
       aria-describedby={describedBy}
       aria-busy={busy ? 'true' : undefined}
