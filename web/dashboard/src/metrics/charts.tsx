@@ -14,16 +14,15 @@ export function Bar({ value, max = 100, tone = 'plasma', label }: {
     ? Math.max(0, Math.min(100, value / max * 100))
     : null;
   return (
-    <svg className={`metrics-bar metrics-bar-${tone}`} viewBox="0 0 100 7" preserveAspectRatio="none"
-      role="img" aria-label={label}>
+    <svg className={`metrics-bar metrics-bar-${tone}`} role="img" aria-label={label}>
       <defs>
         <linearGradient id={gradient} x1="0" y1="0" x2="1" y2="0">
           <stop className="metrics-gradient-start" offset="0" />
           <stop className="metrics-gradient-end" offset="1" />
         </linearGradient>
       </defs>
-      <rect className="metrics-track" width="100" height="7" />
-      {width !== null && <rect className="metrics-fill" width={width} height="7" rx="3.5" fill={`url(#${gradient})`} />}
+      <rect className="metrics-track" width="100%" height="7" />
+      {width !== null && <rect className="metrics-fill" width={`${width}%`} height="7" rx="3.5" fill={`url(#${gradient})`} />}
     </svg>
   );
 }
