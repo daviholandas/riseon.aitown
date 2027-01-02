@@ -295,7 +295,8 @@ The Lead may divide a task into parts with a plan in its specification ([orchest
 - Stopping the item, or pausing its project with stop, ends every run and saves the work of the parts. Retrying runs the failed parts again.
 - The branches of the parts are deleted when the pull request is merged, the task is closed or the plan is replaced.
 - The budgets of the parts must fit in what is left of `task_token_limit`. Raise it if the Lead's plans do not fit.
-- The item detail has `plan`: the parts with their state, runs, tokens and branch, and the history of the Lead's decisions.
+- The item detail has `division` (`mode`, `agents`, `reason`, `editable`) and `plan`: the parts with their state, runs, tokens and branch, and the history of the Lead's decisions.
+- `PUT /api/v1/items/{owner}/{repo}/{number}/division` (and optional `division` on `POST /api/v1/items`) sets `mode` (`lead`, `divide`, `single`) and allowed engineering team `agents` until the first Engineer run starts (`409` after that, `400` outside the team). `PUT /api/v1/items/{owner}/{repo}/{number}/parts/{id}/agent` overrides a part's agent (or resets to `null`) while waiting for approval and returns `409` on concurrent issue edits ([orchestration.md](orchestration.md#division-reason-and-owner-choice)). Neither route is exposed to the coordinator.
 
 ### Messages
 

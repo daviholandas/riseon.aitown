@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added (explained and controllable task division)
+- **Division reason:** with the agent runtime, the Lead always returns `division_reason` (pt-BR, 1–400 chars), saved in the specification (`<!-- aitown:division -->`) so the approval digest covers it, shown on the item view and in one line on Telegram. Older issues and Hermes-only installations keep working unchanged.
+- **Owner division choice per task:** `PUT /api/v1/items/{owner}/{repo}/{number}/division` (and optional `division` on `POST /api/v1/items`) sets `mode` (`lead`, `divide`, `single`) and allowed `agents` from the engineering team until the first Engineer run starts. Contradicting specs go back to Refinement and drop approval; compatible ones keep everything. Chosen agents restrict and order runs, parts, fallbacks, corrections, `assign`, `split`, and `add`. Hermes has no route to change this choice.
+- **Part agent before approval:** `PUT /api/v1/items/{owner}/{repo}/{number}/parts/{id}/agent` overrides a part's agent (or resets to `null`) while waiting for approval, rewriting the plan table and block with a new digest and returning HTTP 409 on concurrent issue edits.
+- **Balanced Lead guidance:** `architect-lead/SOUL.md` and `planPrompt` describe the Lead as orchestrator with balanced criteria and 3 short examples each for dividing vs. keeping one agent.
+
 ### Added (Housekeeper: repairs by code)
 - **Stopped tasks go on by themselves:** besides an interrupted run, a factory failure, a lost checkout and a sandbox that ran out of memory continue after the dispatcher verified that the cause is gone, at most twice per task and without using an attempt. A sandbox only continues with more memory than before.
 - **Health feed:** the watchdog of the factory server writes what it found, with a cleaned log tail of the failing container, to a file the dispatcher reads (`docs/v2/bright-watchdog.md`).
