@@ -20,6 +20,7 @@ on:
       - "internal/redact/**"
       - "internal/tgview/**"
       - "web/dashboard/**"
+      - ".dockerignore"
       - "cmd/sandbox-broker/**"
       - "cmd/sandbox-egress-proxy/**"
       - "cmd/credential-gateway/**"

@@ -12,8 +12,8 @@ import (
 	"time"
 )
 
-// Run against the dashboard checkout and its Chrome test driver, for example
-// DISPATCHER_DASHBOARD=/path/to/v2-dashboard/web/dashboard go test -run TestDashboardIntegration ./internal/dispatch
+// Run against the built dashboard (`make dashboard-build`) and its Chrome test driver, for example
+// DISPATCHER_DASHBOARD=/path/to/web/dashboard go test -run TestDashboardIntegration ./internal/dispatch
 func TestDashboardIntegration(t *testing.T) {
 	staticDir := os.Getenv("DISPATCHER_DASHBOARD")
 	if staticDir == "" {
@@ -26,7 +26,7 @@ func TestDashboardIntegration(t *testing.T) {
 	f := newFixture(t)
 	f.f.i.Body += specMarker + testSpec
 	tick(f, 1)
-	f.s.cfg.StaticDir = staticDir
+	f.s.cfg.StaticDir = filepath.Join(staticDir, "dist")
 	server := httptest.NewUnstartedServer(nil)
 	server.Config.ErrorLog = log.New(io.Discard, "", 0)
 	f.s.auth, err = newAuth("https://"+server.Listener.Addr().String(), f.cfg.PasswordHash)
