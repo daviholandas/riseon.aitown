@@ -60,6 +60,8 @@ type record struct {
 	InfraStops          int          `json:",omitempty"`
 	InfraAutoContinues  int          `json:",omitempty"`
 	InfraLastContinueAt time.Time    `json:",omitempty"`
+	InfraHeld           string       `json:",omitempty"` // the run whose stop the factory must not end by itself
+	SandboxMemoryMB     int          `json:",omitempty"` // raised after a sandbox of this task ran out of memory
 
 	// Agent runtime (agents_work.go).
 	AgentQueue   []agentWork             `json:",omitempty"`

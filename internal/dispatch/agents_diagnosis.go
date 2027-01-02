@@ -30,7 +30,7 @@ func (s *Service) submitDiagnosis(ctx context.Context, x prepareExecution) (resu
 	if x.Agent == nil {
 		return s.runner.call(ctx, "POST", "", &runRequest{Role: "lead", ID: x.ID, Prompt: x.Prompt, Models: x.Models, TokenLimit: s.cfg.RunTokenLimit})
 	}
-	return s.sendAgentRun(ctx, *x.Agent, "lead", x.ID, x.Prompt, x.Models, s.cfg.RunTokenLimit)
+	return s.sendAgentRun(ctx, *x.Agent, "lead", x.ID, x.Prompt, x.Models, s.cfg.RunTokenLimit, s.cfg.RunMemoryMB)
 }
 
 func diagnosisAccepts(agent *AgentEntry, v result) bool {

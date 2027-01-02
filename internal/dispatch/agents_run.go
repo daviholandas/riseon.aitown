@@ -47,6 +47,7 @@ func (s *Service) assignAgentLocked(c card, r *record, x *execution, run *board.
 			w.TokenLimit, w.TaskCapped, w.PartCapped = left, false, true
 		}
 	}
+	w.MemoryMB = r.SandboxMemoryMB
 	x.Work = &w
 	if entry.CLI == cliHermes {
 		x.Models = []ModelEntry{{Provider: entry.Provider, Model: entry.Model}}
@@ -78,15 +79,15 @@ func (s *Service) submitRun(ctx context.Context, x *execution) (result, error) {
 	if x.Work == nil {
 		return s.runner.call(ctx, "POST", "", &runRequest{Role: x.Role, ID: x.ID, Prompt: x.Prompt, Models: x.Models, TokenLimit: s.cfg.RunTokenLimit})
 	}
-	return s.sendAgentRun(ctx, *x.Work.Agent, x.Role, x.ID, x.Prompt, x.Models, x.Work.TokenLimit)
+	return s.sendAgentRun(ctx, *x.Work.Agent, x.Role, x.ID, x.Prompt, x.Models, x.Work.TokenLimit, max(s.cfg.RunMemoryMB, x.Work.MemoryMB))
 }
 
-func (s *Service) sendAgentRun(ctx context.Context, e AgentEntry, role, id, prompt string, models []ModelEntry, tokenLimit int64) (result, error) {
+func (s *Service) sendAgentRun(ctx context.Context, e AgentEntry, role, id, prompt string, models []ModelEntry, tokenLimit int64, memoryMB int) (result, error) {
 	if e.CLI == cliHermes {
 		return s.runner.call(ctx, "POST", "", &runRequest{Role: role, ID: id, Prompt: prompt, Models: models, TokenLimit: tokenLimit})
 	}
 	return s.agentRuntime.startAgentRun(ctx, agentRunRequest{ID: id, Role: role, CLI: e.CLI, Model: e.Model, Prompt: prompt,
-		TokenLimit: tokenLimit, TimeoutSeconds: s.cfg.RunTimeoutSeconds, MemoryMB: s.cfg.RunMemoryMB})
+		TokenLimit: tokenLimit, TimeoutSeconds: s.cfg.RunTimeoutSeconds, MemoryMB: memoryMB})
 }
 
 // stillUsable checks the choice again before the run is sent: it may have waited for room while its CLI ran out

@@ -1,13 +1,7 @@
 package dispatch
 
 import (
-	"context"
-	"errors"
-	"log/slog"
-	"net/http"
-	"slices"
 	"strings"
-	"time"
 
 	"github.com/daviholandas/riseon.aitown/internal/board"
 )
@@ -34,14 +28,6 @@ const (
 	reasonReviewNotIndependent = "A revisão não usou um provedor independente no head esperado."
 	reasonTokenLimitPrefix     = "A execução foi interrompida por atingir o limite rígido de tokens"
 	reasonUnconfirmedResult    = "O Hermes terminou sem confirmar o resultado ou o consumo. Tente novamente e, se persistir, peça ao operador para verificar os logs locais."
-
-	// Bounded automatic continuation for infrastructure causes the factory can
-	// verify directly today (currently only runner health after interruption).
-	// Unverifiable causes (memory, exit 4/config, checkout lost) are left to
-	// the Housekeeper repair flow in #121.
-	infraAutoContinueMax      = 2
-	infraAutoContinueCooldown = 30 * time.Second
-	infraHealthCheckTimeout   = 3 * time.Second
 )
 
 type reasonEntry struct {
@@ -63,8 +49,12 @@ type reasonEntry struct {
 // updating.
 type problemState struct {
 	// agentNext is what the factory does by itself about a failed run: "retry" or "change".
-	agentNext               string
-	autoContinuePending     bool
+	agentNext           string
+	autoContinuePending bool
+	// autoContinueUsed: the task has no automatic continuation left. autoContinueHeld: continuing would drop
+	// work saved on its branch.
+	autoContinueUsed        bool
+	autoContinueHeld        bool
 	formatCorrectionPending bool
 }
 
@@ -219,14 +209,14 @@ var reasonCatalog = []reasonEntry{
 	},
 
 	// Proven infrastructure stops (never consume task attempts).
-	// Today only "interrupted" with continuations left continues automatically;
-	// the others require manual action until #121 lands.
+	// With continuations left, most of them continue by themselves once the cause is verified as gone
+	// (continuation.go). These texts are for when they do not.
 	{
 		id:            "sandbox_memory",
 		typ:           ProblemInfrastructure,
 		exact:         reasonMemory,
 		actor:         "Operador / Dono",
-		ownerAction:   "Reduza o paralelismo de testes ou builds na tarefa e clique em Tentar novamente.",
+		ownerAction:   "A Factory não continua sozinha agora. Reduza o paralelismo de testes ou builds na tarefa e clique em Tentar novamente.",
 		needsOwner:    true,
 		causeKey:      "infra:memory",
 		countsAttempt: false,
@@ -236,7 +226,7 @@ var reasonCatalog = []reasonEntry{
 		typ:           ProblemInfrastructure,
 		exact:         reasonFactory,
 		actor:         "Operador / Dono",
-		ownerAction:   "Verifique runner, broker e Hermes no servidor e clique em Tentar novamente.",
+		ownerAction:   "Verifique o runner, o broker e os serviços no servidor e clique em Tentar novamente.",
 		needsOwner:    true,
 		causeKey:      "infra:factory",
 		countsAttempt: false,
@@ -246,7 +236,7 @@ var reasonCatalog = []reasonEntry{
 		typ:           ProblemInfrastructure,
 		exact:         reasonInterrupted,
 		actor:         "Operador / Dono",
-		ownerAction:   "As 2 continuações automáticas já foram usadas. Verifique se o runner está saudável e clique em Tentar novamente.",
+		ownerAction:   "Verifique se o runner está saudável e clique em Tentar novamente.",
 		needsOwner:    true,
 		causeKey:      "infra:interrupted",
 		countsAttempt: false,
@@ -621,10 +611,19 @@ func classifyProblemWithState(reason, failureKind, provider string, hasProblems 
 	actor := matched.actor
 	ownerAction := matched.ownerAction
 	needsOwner := matched.needsOwner
-	if matched.id == "interrupted" && st.autoContinuePending {
-		actor = "Factory"
-		ownerAction = "Nenhuma ação necessária agora. A Factory continua automaticamente quando o runner responder saudável (até 2 vezes)."
-		needsOwner = false
+	causeKey := matched.causeKey
+	if autoContinueVerifiable(matched.id) {
+		switch {
+		case st.autoContinuePending:
+			actor, needsOwner = "Factory", false
+			ownerAction = pendingContinuation(matched.id)
+		case st.autoContinueUsed:
+			ownerAction = "As 2 continuações automáticas já foram usadas. " + strings.TrimPrefix(ownerAction, "A Factory não continua sozinha agora. ")
+			// A group of its own, so that the alert of the same cause does not swallow this one.
+			causeKey += ":used"
+		case st.autoContinueHeld:
+			ownerAction = "A Factory não recomeça sozinha porque a branch da tarefa não tem o que ela salvou. Confira a branch no GitHub e clique em Tentar novamente."
+		}
 	}
 	if matched.id == "invalid_output" && st.formatCorrectionPending {
 		actor = "Factory"
@@ -639,7 +638,6 @@ func classifyProblemWithState(reason, failureKind, provider string, hasProblems 
 			ownerAction = "Nenhuma ação necessária: a Factory tenta mais uma vez com o mesmo agente."
 		}
 	}
-	causeKey := matched.causeKey
 	if matched.typ == ProblemProvider && causeKey != "" {
 		if pk := notifyProviderKey(provider); pk != "" {
 			causeKey += ":" + pk
@@ -658,6 +656,18 @@ func classifyProblemWithState(reason, failureKind, provider string, hasProblems 
 		OwnerAction: ownerAction,
 		NeedsOwner:  needsOwner,
 	}
+}
+
+// pendingContinuation says what the factory does by itself, and what is left to the owner if it cannot.
+func pendingContinuation(reasonID string) string {
+	what := map[string]string{
+		"interrupted":    "continua automaticamente quando o runner responder saudável",
+		"factory":        "continua automaticamente quando o runner e os serviços da execução estiverem saudáveis",
+		"checkout_lost":  "recomeça de um checkout novo da branch publicada (as alterações não publicadas da execução anterior se perderam)",
+		"sandbox_memory": "continua automaticamente com mais memória no ambiente de trabalho",
+	}[reasonID]
+	return "Nenhuma ação necessária agora. A Factory " + what + " (até 2 vezes por tarefa). " +
+		"Se em 15 minutos ela não continuar, verifique o servidor e clique em Tentar novamente."
 }
 
 func problemReasonID(reason, failureKind, provider string, hasProblems bool) (string, bool) {
@@ -707,92 +717,4 @@ func stampRunProblem(run *board.Run, reason string) {
 	run.ProblemReasonID = info.ReasonID
 	run.ProblemActor = info.Actor
 	run.ProblemOwnerAct = info.OwnerAction
-}
-
-// autoContinueVerifiable reports whether the factory can verify with existing
-// health checks (without changing the runner contract) that the cause is gone.
-// Only runner interruption is verifiable today via GET /runs/ returning 404.
-// Other infrastructure causes (memory, exit 4/config, checkout lost) are left
-// to #121 and are never auto-continued.
-func autoContinueVerifiable(reasonID string) bool {
-	return reasonID == "interrupted"
-}
-
-// runnerHealthy probes the runner HTTP server on its private Unix socket using
-// the same lightweight request as healthcheck.py (GET /runs/ returns 404).
-func (s *Service) runnerHealthy(ctx context.Context) bool {
-	tctx, cancel := context.WithTimeout(ctx, infraHealthCheckTimeout)
-	defer cancel()
-	_, err := s.runner.call(tctx, http.MethodGet, "", nil)
-	if !errors.Is(err, errRunnerMissing) && err != nil {
-		return false
-	}
-	// With the agent runtime both servers must answer: either may hold the next run.
-	return !s.agentMode() || s.agentRuntime.healthy(tctx)
-}
-
-func (s *Service) needsInfraHealthProbeLocked() bool {
-	for _, r := range s.state.data.Items {
-		if r == nil || !r.isAutoContinueCandidate() {
-			continue
-		}
-		return true
-	}
-	return false
-}
-
-func (r *record) isAutoContinueCandidate() bool {
-	if r == nil || r.Active != nil || r.Closing != nil || r.Closed != nil {
-		return false
-	}
-	if r.tamperOpen() || r.BlockedReason == "" {
-		return false
-	}
-	if r.InfraAutoContinues >= infraAutoContinueMax {
-		return false
-	}
-	info := classifyProblem(r.BlockedReason, "", "", false)
-	return info.Type == ProblemInfrastructure && autoContinueVerifiable(info.ReasonID)
-}
-
-func (s *Service) tryAutoContinueInfraLocked(ctx context.Context, c *card, r *record, runnerOK bool) (bool, error) {
-	if !runnerOK || r == nil || !r.isAutoContinueCandidate() {
-		return false, nil
-	}
-	if !c.item.Blocked || c.issue.State != "open" || !c.valid || s.isProjectPausedLocked(c.repo) {
-		return false, nil
-	}
-	if len(c.undetermined) > 0 || len(unackedTampers(c.tampers, r.TamperAcks)) > 0 {
-		return false, nil
-	}
-	if !s.dispatcherSetBlocked(*c) {
-		return false, nil
-	}
-	now := utcNow()
-	if !r.InfraLastContinueAt.IsZero() && now.Sub(r.InfraLastContinueAt) < infraAutoContinueCooldown {
-		return false, nil
-	}
-	if len(r.Runs) > 0 {
-		if fin := r.Runs[len(r.Runs)-1].FinishedAt; fin != nil && now.Sub(*fin) < infraAutoContinueCooldown {
-			return false, nil
-		}
-	}
-	if slices.ContainsFunc(c.issue.Labels, func(l label) bool { return l.Name == "blocked" }) {
-		if err := s.labels(ctx, *c, "", nil, []string{"blocked"}); err != nil {
-			return false, err
-		}
-		c.issue.Labels = slices.DeleteFunc(c.issue.Labels, func(l label) bool { return l.Name == "blocked" })
-	}
-	r.InfraAutoContinues++
-	r.InfraLastContinueAt = now
-	r.BlockedReason = ""
-	r.BlockPending = false
-	c.item.Blocked = false
-	slog.Info("infrastructure stop auto-continued after runner health check",
-		"repo", c.repo, "issue", c.issue.Number, "attempt", r.InfraAutoContinues, "max", infraAutoContinueMax)
-	if err := s.save(); err != nil {
-		return false, err
-	}
-	s.phaseWake = true
-	return true, nil
 }

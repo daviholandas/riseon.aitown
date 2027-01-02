@@ -298,7 +298,8 @@ func TestInfraAutoContinueRespectsHealthCooldownLimitAndVerifiability(t *testing
 		t.Fatalf("must cap auto-continue at 2: cont=%v err=%v", cont, err)
 	}
 
-	for _, reason := range []string{reasonMemory, reasonFactory} {
+	// Without a way to give the sandbox more memory, the same run would fail the same way.
+	for _, reason := range []string{reasonMemory} {
 		f.s.mu.Lock()
 		r.InfraAutoContinues = 0
 		r.BlockedReason = reason
