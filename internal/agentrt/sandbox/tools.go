@@ -21,11 +21,12 @@ type toolset struct {
 	box    *box
 	writes bool
 	digest bool
+	github bool
 	skills *skillSet
 
 	mu      sync.Mutex
 	calls   map[string]*activeCall
-	digests map[string]*digestCall
+	lookups map[string]*lookupCall
 }
 
 var _ agentrt.Tools = (*toolset)(nil)
@@ -42,9 +43,9 @@ type activeCall struct {
 	killed    chan struct{}
 }
 
-// digestCall is one resolve_image_digest call in flight: cancelling it aborts its HTTP request, because closing
-// the connection to the gateway also stops the lookup it is doing.
-type digestCall struct {
+// lookupCall is one resolve_image_digest or github_read call in flight: cancelling it aborts its HTTP request,
+// because closing the connection also stops the lookup on the other side.
+type lookupCall struct {
 	cancel  context.CancelFunc
 	stopped atomic.Bool
 }
@@ -53,10 +54,11 @@ func newToolset(b *box) *toolset {
 	return &toolset{
 		box:     b,
 		writes:  !b.readOnly,
-		digest:  b.sb.digestHTTP != nil && canDigest(b.role),
+		digest:  b.sb.digestHTTP != nil && canLookup(b.role),
+		github:  b.sb.githubHTTP != nil && canLookup(b.role),
 		skills:  newSkillSet(b.sb.profiles, b.role),
 		calls:   make(map[string]*activeCall),
-		digests: make(map[string]*digestCall),
+		lookups: make(map[string]*lookupCall),
 	}
 }
 
@@ -69,6 +71,9 @@ func (t *toolset) List() []agentrt.Tool {
 	tools = append(tools, t.skillTool())
 	if t.digest {
 		tools = append(tools, digestTool)
+	}
+	if t.github {
+		tools = append(tools, githubTool)
 	}
 	return tools
 }
@@ -104,19 +109,24 @@ func (t *toolset) Call(ctx context.Context, callID, name string, raw json.RawMes
 			return unknownTool(name)
 		}
 		return t.resolveImageDigest(ctx, callID, raw)
+	case "github_read":
+		if !t.github {
+			return unknownTool(name)
+		}
+		return t.readGitHub(ctx, callID, raw)
 	default:
 		return unknownTool(name)
 	}
 }
 
-// Cancel stops the command of a call, including its process group in the sandbox, or aborts the digest lookup
+// Cancel stops the command of a call, including its process group in the sandbox, or aborts the lookup
 // of a call that has one in flight.
 func (t *toolset) Cancel(callID string) {
 	t.mu.Lock()
 	ac := t.calls[callID]
-	dc := t.digests[callID]
+	dc := t.lookups[callID]
 	if dc != nil {
-		delete(t.digests, callID)
+		delete(t.lookups, callID)
 	}
 	t.mu.Unlock()
 	if dc != nil {
@@ -129,25 +139,40 @@ func (t *toolset) Cancel(callID string) {
 	}
 }
 
-// CancelAll stops every command that is still running and aborts every digest lookup in flight.
+// CancelAll stops every command that is still running and aborts every lookup in flight.
 func (t *toolset) CancelAll() {
 	t.mu.Lock()
 	list := make([]*activeCall, 0, len(t.calls))
 	for _, ac := range t.calls {
 		list = append(list, ac)
 	}
-	digestList := make([]*digestCall, 0, len(t.digests))
-	for callID, dc := range t.digests {
-		delete(t.digests, callID)
-		digestList = append(digestList, dc)
+	lookupList := make([]*lookupCall, 0, len(t.lookups))
+	for callID, dc := range t.lookups {
+		delete(t.lookups, callID)
+		lookupList = append(lookupList, dc)
 	}
 	t.mu.Unlock()
-	for _, dc := range digestList {
+	for _, dc := range lookupList {
 		dc.stopped.Store(true)
 		dc.cancel()
 	}
 	for _, ac := range list {
 		t.cancelCall(ac)
+	}
+}
+
+// startLookup registers a call that is one HTTP request, so that Cancel can abort it. done must run at the end.
+func (t *toolset) startLookup(ctx context.Context, callID string, timeout time.Duration) (context.Context, *lookupCall, func()) {
+	callCtx, cancel := context.WithTimeout(ctx, timeout)
+	lc := &lookupCall{cancel: cancel}
+	t.mu.Lock()
+	t.lookups[callID] = lc
+	t.mu.Unlock()
+	return callCtx, lc, func() {
+		t.mu.Lock()
+		delete(t.lookups, callID)
+		t.mu.Unlock()
+		cancel()
 	}
 }
 

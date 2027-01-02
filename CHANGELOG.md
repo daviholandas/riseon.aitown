@@ -30,6 +30,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Part agent before approval:** `PUT /api/v1/items/{owner}/{repo}/{number}/parts/{id}/agent` overrides a part's agent (or resets to `null`) while waiting for approval, rewriting the plan table and block with a new digest and returning HTTP 409 on concurrent issue edits.
 - **Balanced Lead guidance:** `architect-lead/SOUL.md` and `planPrompt` describe the Lead as orchestrator with balanced criteria and 3 short examples each for dividing vs. keeping one agent.
 
+### Added (agents: room on the disk and the GitHub of the task)
+- **Home on the disk:** the home directory of a sandbox was 256 MB of memory; it is now on the disk, executable and not charged to the memory. Caches, temporary files and home share a limit of 20 GiB for each sandbox (`BROKER_MAX_DISK_MB`, which replaces `BROKER_MAX_RO_CACHE_MB`) that now also covers sandboxes that write. A run that passes it ends with a clear reason.
+- **`github_read`:** the Lead, the Engineer and the Reviewer read the issues, pull requests, commits, checks, workflow runs and job logs of the repository of their task. Read-only, through the dispatcher, without a token or a network route for the agent. See `docs/v2/agent-github.md`.
+
 ### Changed (Telegram names)
 - **Same names as the dashboard:** the Telegram panel, commands and notifications say `Home`, `Board`, `Nova task` and `task`. `/board` opens the board and is in the command menu; `/quadro` still works.
 

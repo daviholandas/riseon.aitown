@@ -265,7 +265,8 @@ COPY --chmod=0444 factory/coordinator/INSTRUCTIONS.md /opt/aitown/factory/coordi
 RUN chmod 0755 /opt/hermes-agent/plugins/aitown-telegram /opt/hermes-agent/plugins/aitown-coordinator /opt/aitown/factory/coordinator && \
     cat /opt/aitown/factory/profiles/architect-lead/SOUL.md /opt/aitown/factory/coordinator/INSTRUCTIONS.md > /opt/aitown/factory/coordinator/SOUL.md && \
     chmod 0444 /opt/aitown/factory/coordinator/SOUL.md
-COPY factory/sandbox/__init__.py factory/sandbox/image_digest.py factory/sandbox/plugin.yaml /opt/hermes-agent/plugins/aitown-sandbox/
+COPY factory/sandbox/__init__.py factory/sandbox/image_digest.py factory/sandbox/github_read.py factory/sandbox/plugin.yaml \
+     factory/schemas/github-read.tool.json /opt/hermes-agent/plugins/aitown-sandbox/
 COPY --chmod=0555 nodes/bright/images/hermes/aitown-hermes-role.py /usr/local/bin/aitown-hermes-role
 COPY nodes/bright/images/hermes/harden-factory-tools.py /tmp/harden-factory-tools.py
 # renovate: datasource=git-refs depName=https://github.com/NousResearch/hermes-official-plugins version=main

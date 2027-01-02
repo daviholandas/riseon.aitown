@@ -4,7 +4,9 @@
 import importlib
 import json
 import os
+import socketserver
 import sys
+import tempfile
 import threading
 import types
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -164,6 +166,50 @@ def test_registration_and_role_guard(sandbox_pkg):
             assert blocked and blocked["action"] == "block", role
 
 
+def test_github_read(sandbox_pkg):
+    """The tool exists only with the socket, sends the run of the process and returns the answer as it came."""
+    mod = importlib.import_module("sandbox.github_read")
+    asked = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *_args):
+            pass
+
+        def do_POST(self):
+            asked.append((self.path, json.loads(self.rfile.read(int(self.headers["Content-Length"])))))
+            data = b'{"issues":[{"number":7}]}'
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+    class Server(socketserver.UnixStreamServer):
+        def get_request(self):
+            request, _ = super().get_request()
+            return request, ("runner", 0)
+
+    tools = []
+    ctx = types.SimpleNamespace(register_tool=lambda **kwargs: tools.append(kwargs))
+    with tempfile.TemporaryDirectory() as tmp:
+        path = os.path.join(tmp, "github.sock")
+        with mock.patch.dict(os.environ, {"AITOWN_GITHUB_SOCKET": path, "AITOWN_SANDBOX_TASK_ID": "run-1",
+                                          "AITOWN_SANDBOX_ROLE": "architect-lead"}):
+            mod.register_github_tool(ctx)
+            assert tools == [], "no tool without the socket of the dispatcher"
+            with Server(path, Handler) as server:
+                threading.Thread(target=server.serve_forever, daemon=True).start()
+                mod.register_github_tool(ctx)
+                answer = tools[0]["handler"]({"action": "issues", "repo": "other/repo"}, task_id="x")
+                server.shutdown()
+            assert json.loads(answer) == {"issues": [{"number": 7}]}
+            # The dispatcher refuses an unknown field; the run is never taken from the model.
+            assert asked == [("/v1/github", {"run": "run-1", "args": {"action": "issues", "repo": "other/repo"}})], asked
+            assert sandbox_pkg.guard_tool("github_read", "task-1") is None
+            os.unlink(path)
+            assert "error" in json.loads(tools[0]["handler"]({"action": "issues"}))
+    assert tools[0]["schema"]["parameters"]["required"] == ["action"] and tools[0]["toolset"] == "terminal"
+
+
 def main():
     install_hermes_stubs()
     sandbox_pkg = importlib.import_module("sandbox")
@@ -171,6 +217,7 @@ def main():
     test_validation(mod)
     test_gateway_call_and_errors(mod)
     test_registration_and_role_guard(sandbox_pkg)
+    test_github_read(sandbox_pkg)
     print("image_digest tool tests passed")
 
 

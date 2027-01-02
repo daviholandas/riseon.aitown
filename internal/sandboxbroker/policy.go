@@ -55,10 +55,10 @@ type Policy struct {
 	DefaultExecSeconds int
 	// MaxExecSeconds is the exec duration ceiling (never above MaxTTLSeconds, see ExecCeiling).
 	MaxExecSeconds int
-	// MaxReadOnlyCacheBytes bounds each per-run disk cache for read-only sandboxes.
-	// Docker named volumes on ext4 lack unprivileged per-subpath hard quotas, so the broker
+	// MaxDiskBytes bounds what one sandbox keeps on the disk outside the project: caches, build temporaries and the
+	// home directory. Docker named volumes on ext4 lack unprivileged per-subpath hard quotas, so the broker
 	// enforces this limit by monitoring disk usage and stopping the offending sandbox.
-	MaxReadOnlyCacheBytes int64
+	MaxDiskBytes int64
 }
 
 const (
@@ -75,8 +75,11 @@ const (
 	// CacheTmpDir is the per-run temporary directory on the disk cache. Build temporaries go there instead of
 	// the memory-backed /tmp, which is charged to the sandbox: a tmpfs file and an allocated byte cost the
 	// same against the sandbox limit. It is created by the broker and lies inside the measured cache directory,
-	// so the read-only cache limit covers it.
+	// so the disk limit covers it.
 	CacheTmpDir = CacheDir + "/tmp"
+	// HomeDir is the home directory of the sandbox user. It is a directory of the same disk cache: many tools unpack
+	// programs and keep data there and have no setting to change it, so it must have room and allow execution.
+	HomeDir = "/home/agent"
 	// ReadOnlyCacheRoot holds per-run disk caches for read-only workspaces outside every workspace tree.
 	// The leading dot guarantees it never collides with taskIDRegexp (^[a-z0-9]).
 	ReadOnlyCacheRoot = ".aitown-ro-caches"
@@ -105,9 +108,9 @@ func DefaultPolicy() Policy {
 		MaxTTLSeconds:    3900,
 		WorkspacesRoot:   "/var/lib/aitown/workspaces",
 
-		DefaultExecSeconds:    600,
-		MaxExecSeconds:        1800,
-		MaxReadOnlyCacheBytes: 4096 * 1024 * 1024, // 4 GiB
+		DefaultExecSeconds: 600,
+		MaxExecSeconds:     1800,
+		MaxDiskBytes:       20 * 1024 * 1024 * 1024, // 20 GiB
 	}
 }
 
@@ -260,23 +263,22 @@ func (p Policy) ValidateAndBuild(req CreateRequest) (ValidatedSpec, error) {
 		// Read-only: the init profile is the only writer, so a sandbox can never poison shims for others.
 		mounts = append(mounts, MountSpec{Type: "volume", Source: p.ToolchainsVolume, Target: "/toolchains", ReadOnly: true})
 	}
-	// Every tmpfs is noexec: the build temporaries and the Maven repository live on the disk cache, which is an
-	// executable mount like the workspace and /toolchains.
+	// Every tmpfs is noexec: the build temporaries, the home directory and the Maven repository live on the disk
+	// cache, which is an executable mount like the workspace and /toolchains.
 	tmpfs := map[string]string{
-		"/tmp":        "rw,noexec,nosuid,nodev,size=512m",
-		"/var/tmp":    "rw,noexec,nosuid,nodev,size=128m",
-		"/home/agent": "rw,noexec,nosuid,nodev,size=256m,uid=1000,gid=1000",
+		"/tmp":     "rw,noexec,nosuid,nodev,size=512m",
+		"/var/tmp": "rw,noexec,nosuid,nodev,size=128m",
 	}
+	cache := taskID + "/.aitown-cache"
 	if req.WorkspaceReadOnly {
 		// Per-run disk cache outside the read-only workspace tree so writes to /cache never
 		// grant write access to any part of /workspaces/<taskID>, and runs never share caches.
-		mounts = append(mounts, MountSpec{Type: "volume", Source: p.WorkspacesVolume,
-			Target: CacheDir, Subpath: ReadOnlyCacheRoot + "/" + taskID})
-	} else {
-		// Disk-backed caches avoid consuming the worker's memory limit during large restores.
-		mounts = append(mounts, MountSpec{Type: "volume", Source: p.WorkspacesVolume,
-			Target: CacheDir, Subpath: taskID + "/.aitown-cache"})
+		cache = ReadOnlyCacheRoot + "/" + taskID
 	}
+	// Disk-backed caches and home avoid consuming the worker's memory limit during large restores.
+	mounts = append(mounts,
+		MountSpec{Type: "volume", Source: p.WorkspacesVolume, Target: CacheDir, Subpath: cache},
+		MountSpec{Type: "volume", Source: p.WorkspacesVolume, Target: HomeDir, Subpath: cache + "/home"})
 	envList = append(envList, tempEnv()...)
 	envList = append(envList, cacheEnv()...)
 
@@ -431,7 +433,7 @@ func tempEnv() []string {
 func cacheEnv() []string {
 	return []string{
 		"MISE_CACHE_DIR=" + CacheDir + "/mise",
-		// Build temporaries belong on the disk cache too: /home/agent is a 256 MiB tmpfs charged to the sandbox.
+		// Build temporaries belong on the disk cache too.
 		"GOTMPDIR=" + CacheDir,
 		"GOPATH=" + CacheDir + "/go",
 		"GOCACHE=" + CacheDir + "/go-build",
@@ -517,10 +519,12 @@ func (p Policy) removeNewWorkspace(taskID string) {
 	if p.WorkspacesRoot == "" || !taskIDRegexp.MatchString(taskID) {
 		return
 	}
-	// Remove only an empty cache (with the empty temporary directory the broker made in it) and workspace; never
-	// discard working data.
+	// Remove only an empty cache (with the empty directories the broker made in it) and workspace; never discard
+	// working data.
 	cache := filepath.Join(p.WorkspacesRoot, taskID, ".aitown-cache")
-	_ = os.Remove(filepath.Join(cache, "tmp"))
+	for _, dir := range cacheSubdirectories {
+		_ = os.Remove(filepath.Join(cache, dir))
+	}
 	_ = os.Remove(cache)
 	_ = os.Remove(filepath.Join(p.WorkspacesRoot, taskID))
 }
@@ -594,7 +598,7 @@ func (p Policy) ensureWorkspace(taskID string, readOnly bool) (created bool, roC
 			}
 			return false, false, err
 		}
-		if err := ensureCacheSubdirectory(filepath.Join(roCachePath, "tmp")); err != nil {
+		if err := ensureCacheSubdirectories(roCachePath); err != nil {
 			if created {
 				p.removeNewWorkspace(taskID)
 			}
@@ -609,7 +613,7 @@ func (p Policy) ensureWorkspace(taskID string, readOnly bool) (created bool, roC
 		}
 		return false, false, err
 	}
-	if err := ensureCacheSubdirectory(filepath.Join(cache, "tmp")); err != nil {
+	if err := ensureCacheSubdirectories(cache); err != nil {
 		if created {
 			p.removeNewWorkspace(taskID)
 		}
@@ -618,22 +622,34 @@ func (p Policy) ensureWorkspace(taskID string, readOnly bool) (created bool, roC
 	return created, false, nil
 }
 
-// ensureCacheSubdirectory makes sure the per-run temporary directory exists on the disk cache. It refuses a
-// non-directory (a sandbox could replace it with a symlink to elsewhere on the cache volume) and leaves a
-// directory the sandbox itself created alone: the sandbox user owns it.
+// cacheSubdirectories are the directories the broker makes in a disk cache: CacheTmpDir and the source of HomeDir.
+var cacheSubdirectories = []string{"tmp", "home"}
+
+func ensureCacheSubdirectories(cache string) error {
+	for _, dir := range cacheSubdirectories {
+		if err := ensureCacheSubdirectory(filepath.Join(cache, dir)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// ensureCacheSubdirectory makes sure a directory of the broker exists on the disk cache. It refuses a non-directory
+// (a sandbox could replace it with a symlink to elsewhere on the cache volume) and leaves a directory the sandbox
+// itself created alone: the sandbox user owns it.
 func ensureCacheSubdirectory(dir string) error {
 	fi, err := os.Lstat(dir)
 	switch {
 	case err == nil:
 		if !fi.IsDir() {
-			return fmt.Errorf("sandbox temporary directory %s exists and is not a directory", dir)
+			return fmt.Errorf("sandbox directory %s exists and is not a directory", dir)
 		}
 		return nil
 	case !errors.Is(err, os.ErrNotExist):
 		return err
 	}
 	if err := os.Mkdir(dir, 0o700); err != nil && !errors.Is(err, os.ErrExist) {
-		return fmt.Errorf("create sandbox temporary directory: %w", err)
+		return fmt.Errorf("create sandbox directory: %w", err)
 	}
 	return nil
 }

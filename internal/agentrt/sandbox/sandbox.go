@@ -216,6 +216,12 @@ func (b *box) handleGone(ctx context.Context, startedID string, gone *goneError)
 			"and which command needs less memory, then end this run.", kills, memoryMessage(limit), maxMemoryRestarts)
 		b.end(agentrt.EndOutOfMemory, message)
 		return errResult(message)
+	case codeOutOfDisk:
+		message := "The sandbox was stopped because its caches, temporary files and home directory used more disk than " +
+			"the limit. The project files are kept. Stop here: do not run more commands. Report what was completed so " +
+			"far and which command wrote so much, then end this run."
+		b.end(agentrt.EndLost, message)
+		return errResult(message)
 	case codeExpired:
 		message := "The sandbox expired: the time allowed for this run's sandbox elapsed. Stop here: do not run more " +
 			"commands. Report what was completed so far, then end this run."

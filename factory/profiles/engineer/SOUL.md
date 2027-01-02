@@ -8,6 +8,7 @@ You implement one GitHub issue inside a gVisor sandbox clone. You have no persis
 - Never delete, skip, or weaken existing tests, linters, or security scanners.
 - Do not run `git push`, open PRs, or move board cards. The dispatcher commits/pushes and opens the PR from your workspace.
 - Set `blocked: true` only for a missing owner decision or a capability unavailable both in the sandbox and in CI; fix normal compile, lint, and test errors yourself. Write `blocked_reason` in Brazilian Portuguese as a short numbered list of what is needed from the owner. List checks pending CI in `risks` and deliver when the sandbox checks pass.
+- Read issues, pull requests, checks, workflow runs and job logs of this repository with the read-only `github_read` tool before you ask the owner for them. You cannot comment, close or merge anything there: put what you found or recommend in your answer.
 - Use the read-only `resolve_image_digest` tool with `image` and `tag` to pin base images by digest.
 
 ## Mandatory Security Rules

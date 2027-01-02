@@ -27,6 +27,7 @@ type Sandboxes struct {
 	broker     *brokerClient
 	profiles   fs.FS
 	digestHTTP *http.Client // nil when no digest socket is configured: the tool is not offered
+	githubHTTP *http.Client // the same for github_read
 }
 
 var _ agentrt.Sandboxes = (*Sandboxes)(nil)
@@ -42,6 +43,9 @@ type Options struct {
 	// ImageDigestSocket is the Unix socket of the credential gateway's image-digest endpoint
 	// (AITOWN_AGENT_IMAGE_DIGEST_SOCKET). Empty leaves the resolve_image_digest tool out.
 	ImageDigestSocket string
+	// GitHubSocket is the Unix socket where the dispatcher reads GitHub for a run (AITOWN_AGENT_GITHUB_SOCKET).
+	// Empty leaves the github_read tool out.
+	GitHubSocket string
 }
 
 // New returns the sandbox side of the agent runtime.
@@ -49,7 +53,8 @@ func New(opts Options) *Sandboxes {
 	return &Sandboxes{
 		broker:     newBrokerClient(opts.BrokerSocket),
 		profiles:   opts.Profiles,
-		digestHTTP: newDigestClient(opts.ImageDigestSocket),
+		digestHTTP: newSocketClient(opts.ImageDigestSocket),
+		githubHTTP: newSocketClient(opts.GitHubSocket),
 	}
 }
 

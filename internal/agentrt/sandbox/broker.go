@@ -16,6 +16,7 @@ import (
 const (
 	codeOutOfMemory = "out_of_memory"
 	codeExpired     = "expired"
+	codeOutOfDisk   = "out_of_disk"
 	codeRemoved     = "removed"
 	codeUnknown     = "unknown"
 )
