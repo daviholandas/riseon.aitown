@@ -6,9 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
-	"net/http"
 	"net/url"
 	"regexp"
 	"slices"
@@ -21,8 +19,7 @@ const maxCIFeedbackBytes = 12 << 10
 
 var actionsRunPath = regexp.MustCompile(`^/[^/]+/[^/]+/actions/runs/([0-9]+)(?:/job/[0-9]+)?/?$`)
 
-// actionsLog locates the job by its check-run identity. Redirects are followed
-// manually without the installation token and only to GitHub log storage.
+// actionsLog locates the job by its check-run identity.
 func (s *Service) actionsLog(ctx context.Context, repo string, c check) (string, error) {
 	u, err := url.Parse(safeCheckURL(c.HTMLURL, repo))
 	if err != nil || u == nil {
@@ -64,64 +61,11 @@ func (s *Service) actionsLog(ctx context.Context, repo string, c check) (string,
 	if jobID == 0 {
 		return "", errors.New("no job for the check")
 	}
-	client := *s.g.client
-	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, s.g.base+"/repos/"+repo+"/actions/jobs/"+strconv.FormatInt(jobID, 10)+"/logs", nil)
+	log, err := s.g.jobLog(ctx, repo, token, jobID, 256<<10)
 	if err != nil {
 		return "", err
 	}
-	req.Header.Set("Authorization", "Bearer "+token)
-	req.Header.Set("Accept", "application/vnd.github+json")
-	resp, err := client.Do(req)
-	if err != nil {
-		return "", err
-	}
-	if resp.StatusCode == http.StatusFound {
-		location := resp.Header.Get("Location")
-		resp.Body.Close()
-		target, err := url.Parse(location)
-		if err != nil || target.Scheme != "https" || target.User != nil || target.Port() != "" || target.Fragment != "" || !validActionsLogHost(target.Hostname()) {
-			return "", errors.New("unexpected log address")
-		}
-		req, err = http.NewRequestWithContext(ctx, http.MethodGet, target.String(), nil)
-		if err != nil {
-			return "", err
-		}
-		resp, err = client.Do(req)
-		if err != nil {
-			return "", err
-		}
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("log request: status %d", resp.StatusCode)
-	}
-	const readLimit = 8 << 20
-	const tailLimit = 256 << 10
-	b, err := io.ReadAll(io.LimitReader(resp.Body, readLimit+1))
-	if err != nil {
-		return "", err
-	}
-	if len(b) > readLimit {
-		// Discard a partial final line so truncation cannot split a secret.
-		b = b[:readLimit]
-		if i := strings.LastIndexByte(string(b), '\n'); i >= 0 {
-			b = b[:i]
-		} else {
-			b = nil
-		}
-	}
-	if len(b) > tailLimit {
-		// Keep the end of the bounded log, where failed job output normally
-		// appears, while discarding a partial first line before redaction.
-		b = b[len(b)-tailLimit:]
-		if i := strings.IndexByte(string(b), '\n'); i >= 0 {
-			b = b[i+1:]
-		} else {
-			b = nil
-		}
-	}
-	return logExcerpt(string(b)), nil
+	return logExcerpt(log), nil
 }
 
 const maxLogExcerpt = 3800

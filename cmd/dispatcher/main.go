@@ -139,6 +139,17 @@ func run() error {
 			ReadTimeout: 5 * time.Second, IdleTimeout: 5 * time.Second, MaxHeaderBytes: 4096,
 			BaseContext: h.BaseContext})
 	}
+	if path := os.Getenv("DISPATCHER_GITHUB_SOCKET"); path != "" {
+		socket, err := listenPrivateSocket(path, "agent GitHub")
+		if err != nil {
+			return err
+		}
+		defer socket.Close()
+		listeners = append(listeners, socket)
+		servers = append(servers, &http.Server{Handler: service.AgentGitHubHandler(), ReadHeaderTimeout: 3 * time.Second,
+			ReadTimeout: 5 * time.Second, IdleTimeout: 5 * time.Second, MaxHeaderBytes: 4096,
+			BaseContext: h.BaseContext})
+	}
 	if path := os.Getenv("DISPATCHER_COORDINATOR_SOCKET"); path != "" {
 		if cfg.AgentsSocket == "" || !telegramEnabled {
 			return errors.New("coordinator requires the agent runtime and Telegram commands")

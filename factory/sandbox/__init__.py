@@ -17,6 +17,7 @@ from datetime import datetime, timezone
 from agent.terminal_env_provider import TerminalEnvironmentProvider
 from terminal_backends.environment import BaseEnvironment
 
+from .github_read import GITHUB_TOOL, register_github_tool
 from .image_digest import IMAGE_DIGEST_TOOL, register_image_digest_tool
 
 LOG = logging.getLogger(__name__)
@@ -238,6 +239,10 @@ class SandboxEnvironment(BaseEnvironment):
                        f"sandbox was killed, even after {MAX_MEMORY_RESTARTS} restarts. Stop here: do not run more "
                        "commands. Report what was completed so far and which command needs less memory, then end "
                        "this run.")
+        elif gone.code == "out_of_disk":
+            message = ("The sandbox was stopped because its caches, temporary files and home directory used more disk "
+                       "than the limit. The project files are kept. Stop here: do not run more commands. Report what "
+                       "was completed so far and which command wrote so much, then end this run.")
         elif gone.code == "expired":
             message = ("The sandbox expired: the time allowed for this run's sandbox elapsed. Stop here: do not "
                        "run more commands. Report what was completed so far, then end this run.")
@@ -296,6 +301,7 @@ class SandboxProvider(TerminalEnvironmentProvider):
 def register(ctx):
     ctx.register_terminal_environment_provider(SandboxProvider())
     register_image_digest_tool(ctx)
+    register_github_tool(ctx)
     ctx.register_hook("pre_tool_call", guard_tool)
 
 
@@ -305,7 +311,7 @@ def guard_tool(tool_name, task_id, **kwargs):
     role = os.environ.get("AITOWN_SANDBOX_ROLE")
     if role == "architect-lead" and tool_name == "memory":
         return None
-    if (role in ROLES and tool_name in {"terminal", "read_file", "write_file", "patch", "search_files", IMAGE_DIGEST_TOOL}
+    if (role in ROLES and tool_name in {"terminal", "read_file", "write_file", "patch", "search_files", IMAGE_DIGEST_TOOL, GITHUB_TOOL}
             and _terminal_env_type_for_task(task_id or "default") == SandboxProvider.name):
         return None
     return {"action": "block", "message": "Tool unavailable under the AI Town sandbox policy."}

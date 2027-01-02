@@ -148,6 +148,15 @@ func loadCompose(t *testing.T, files ...string) composeFile {
 		}
 		for name, service := range layer.Services {
 			base, _ := services[name].(map[string]any)
+			for i, volume := range sequence(service["volumes"]) {
+				if long, ok := volume.(map[string]any); ok { // the long form, as "source:target"
+					source := long["source"]
+					if source == nil {
+						source = long["type"]
+					}
+					sequence(service["volumes"])[i] = fmt.Sprintf("%v:%v", source, long["target"])
+				}
+			}
 			services[name] = mergeServices(base, service)
 		}
 		for name, network := range layer.Networks {

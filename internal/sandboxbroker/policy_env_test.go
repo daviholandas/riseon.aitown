@@ -6,7 +6,7 @@ import (
 )
 
 // The sandbox environment has to carry what the build tools need and cannot work out for themselves: the JVM
-// ignores HTTP_PROXY, and the build temporaries must not land in the 256 MiB /home/agent tmpfs.
+// ignores HTTP_PROXY, and the build temporaries belong on the disk.
 func TestSandboxEnvironmentCarriesJVMProxyAndDiskCache(t *testing.T) {
 	p := DefaultPolicy()
 	p.EgressProxyURL = "http://aitown-sandbox-egress-proxy:3128"
@@ -35,7 +35,7 @@ func TestSandboxEnvironmentCarriesJVMProxyAndDiskCache(t *testing.T) {
 		}
 	}
 	if got := env["GOTMPDIR"]; got != CacheDir {
-		t.Errorf("GOTMPDIR = %q, want %q (the /home/agent tmpfs is charged to the sandbox)", got, CacheDir)
+		t.Errorf("GOTMPDIR = %q, want %q (on the disk)", got, CacheDir)
 	}
 	if got := env["HTTP_PROXY"]; got != p.EgressProxyURL {
 		t.Errorf("HTTP_PROXY = %q, want %q", got, p.EgressProxyURL)

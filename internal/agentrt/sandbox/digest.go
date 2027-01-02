@@ -59,8 +59,8 @@ var digestTool = agentrt.Tool{
 	}, "image", "tag"),
 }
 
-// canDigest says which roles get the tool, as the Python toolset does: the lead, the engineer and the reviewer.
-func canDigest(role agentrt.Role) bool {
+// canLookup says which roles get the lookup tools, as the Python toolset does: the lead, the engineer and the reviewer.
+func canLookup(role agentrt.Role) bool {
 	return role == agentrt.Lead || role == agentrt.Engineer || role == agentrt.Reviewer
 }
 
@@ -194,17 +194,8 @@ func (t *toolset) resolveImageDigest(ctx context.Context, callID string, raw jso
 		return digestErrorResult(message)
 	}
 
-	callCtx, cancel := context.WithTimeout(ctx, digestTimeout)
-	dc := &digestCall{cancel: cancel}
-	t.mu.Lock()
-	t.digests[callID] = dc
-	t.mu.Unlock()
-	defer func() {
-		t.mu.Lock()
-		delete(t.digests, callID)
-		t.mu.Unlock()
-		cancel()
-	}()
+	callCtx, dc, done := t.startLookup(ctx, callID, digestTimeout)
+	defer done()
 
 	status, body, err := t.box.sb.postDigest(callCtx, image, tag)
 	if err != nil {
@@ -319,9 +310,9 @@ func (s *Sandboxes) postDigest(ctx context.Context, image, tag string) (int, []b
 	return resp.StatusCode, data, nil
 }
 
-// newDigestClient builds the HTTP client of the digest socket, or nil when no socket is configured: then the
-// tool is not offered at all.
-func newDigestClient(socket string) *http.Client {
+// newSocketClient builds the HTTP client of the Unix socket behind a tool, or nil when no socket is configured: then
+// the tool is not offered at all.
+func newSocketClient(socket string) *http.Client {
 	if socket == "" {
 		return nil
 	}

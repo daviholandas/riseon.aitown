@@ -201,11 +201,21 @@ test "$(cat /cache/workspace-marker)" = from-workspace`))
 read -r blocks size available < <(stat -f -c '%b %S %a' /cache)
 (( blocks * size > 1073741824 && available * size > 1073741824 ))`))
 
+	// The home directory is on the same disk cache, with room and allowed to run programs: many tools unpack there.
+	mustOK(t, "home on the disk, writable and executable", a.sh(`set -euo pipefail
+test "$HOME" = /home/agent
+test "$(stat -c '%a %u' "$HOME")" = "700 1000"
+test "$(stat -f -c %T "$HOME")" != tmpfs
+mkdir -p "$HOME/.local/bin" && printf '#!/bin/sh\necho ran\n' > "$HOME/.local/bin/probe" && chmod +x "$HOME/.local/bin/probe"
+test "$("$HOME/.local/bin/probe")" = ran
+test -x /cache/home/.local/bin/probe
+dd if=/dev/zero of="$HOME/big" bs=1M count=400 status=none && rm "$HOME/big"`))
+
 	// Private: B's /cache is a different task directory, holding only what the broker made for it.
 	ls := b.sh("ls -A /cache")
 	mustOK(t, "B lists /cache", ls)
-	if strings.TrimSpace(ls.Stdout) != "tmp" {
-		t.Fatalf("B's fresh cache must hold only the broker's temporary directory, got %q", ls.Stdout)
+	if strings.TrimSpace(ls.Stdout) != "home\ntmp" {
+		t.Fatalf("B's fresh cache must hold only the broker's home and temporary directories, got %q", ls.Stdout)
 	}
 	mustOK(t, "temporary files go to the disk cache", b.sh(`set -euo pipefail
 test "$TMPDIR" = /cache/tmp && test "$TMP" = /cache/tmp && test "$TEMP" = /cache/tmp
@@ -539,10 +549,10 @@ test -w /tmp && touch /tmp/usable`))
 	if cache == "" || strings.Contains(cache, "tmpfs") {
 		t.Fatalf("/cache must be the per-run disk directory, not memory: %q", cache)
 	}
-	// Another read-only run starts with its own cache: only the broker's temporary directory.
+	// Another read-only run starts with its own cache: only the directories of the broker.
 	ls := other.sh("ls -A /cache")
 	mustOK(t, "the other run lists its cache", ls)
-	if strings.TrimSpace(ls.Stdout) != "tmp" {
+	if strings.TrimSpace(ls.Stdout) != "home\ntmp" {
 		t.Fatalf("read-only runs must never share a cache: %q", ls.Stdout)
 	}
 	mustFail(t, "read the other run's cache", other.sh("cat /cache/keep"))

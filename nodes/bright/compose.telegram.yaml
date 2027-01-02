@@ -19,6 +19,9 @@ services:
       TELEGRAM_ALLOWED_USERS: ${AITOWN_TELEGRAM_OWNER:?set the Telegram owner ID}
     volumes:
       - ./telegram:/run/aitown-telegram:ro
+      # It runs no role, so it does not get the socket that reads GitHub: this replaces the mount of the base file.
+      - type: tmpfs
+        target: /run/aitown-github
   hermes-runner:
     # Resolve against the base definition, without the command socket, key or
     # environment above. The separate container also has a private PID namespace.

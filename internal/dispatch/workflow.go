@@ -1041,6 +1041,7 @@ func (s *Service) resume(ctx context.Context, c card, r *record) error {
 			}
 			return nil
 		}
+		s.githubRead.allow(x.ID, c.repo, x.Role)
 		receipt, err := s.runnerFor(x.ID).call(ctx, "GET", x.ID, nil)
 		if errors.Is(err, errRunnerMissing) && x.Phase == "submit" {
 			if len(x.Prompt) > maxPromptBytes {

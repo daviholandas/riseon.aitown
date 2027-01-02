@@ -65,17 +65,17 @@ func main() {
 
 	go func() {
 		reapTicker := time.NewTicker(30 * time.Second)
-		cacheTicker := time.NewTicker(5 * time.Second)
+		diskTicker := time.NewTicker(15 * time.Second)
 		defer reapTicker.Stop()
-		defer cacheTicker.Stop()
+		defer diskTicker.Stop()
 		for {
 			select {
 			case <-ctx.Done():
 				return
 			case now := <-reapTicker.C:
 				srv.ReapExpired(ctx, now)
-			case <-cacheTicker.C:
-				srv.EnforceCacheLimits(ctx)
+			case <-diskTicker.C:
+				srv.EnforceDiskLimit(ctx)
 			}
 		}
 	}()
@@ -187,8 +187,8 @@ func loadPolicyFromEnv() sandboxbroker.Policy {
 	if ttl, err := strconv.Atoi(os.Getenv("BROKER_MAX_TTL_SECONDS")); err == nil && ttl > 0 {
 		p.MaxTTLSeconds = ttl
 	}
-	if mb, err := strconv.ParseInt(os.Getenv("BROKER_MAX_RO_CACHE_MB"), 10, 64); err == nil && mb > 0 {
-		p.MaxReadOnlyCacheBytes = mb * 1024 * 1024
+	if mb, err := strconv.ParseInt(os.Getenv("BROKER_MAX_DISK_MB"), 10, 64); err == nil && mb > 0 {
+		p.MaxDiskBytes = mb * 1024 * 1024
 	}
 	return p
 }

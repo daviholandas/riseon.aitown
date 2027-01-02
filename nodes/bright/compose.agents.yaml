@@ -119,6 +119,7 @@ services:
       AITOWN_AGENT_RUNTIME_SOCKET: /run/agent-runtime/runtime.sock
       AITOWN_AGENT_BROKER_SOCKET: /run/sandbox-broker/broker.sock
       AITOWN_AGENT_IMAGE_DIGEST_SOCKET: /run/aitown-digest/digest.sock
+      AITOWN_AGENT_GITHUB_SOCKET: /run/aitown-github/github.sock
       AITOWN_AGENT_CLAUDE_SOCKET: /run/agents/claude/host.sock
       AITOWN_AGENT_CODEX_SOCKET: /run/agents/codex/host.sock
       AITOWN_AGENT_PI_SOCKET: /run/agents/pi/host.sock
@@ -132,13 +133,14 @@ services:
       AITOWN_AGENT_PI_MAX_RUNS: ${AITOWN_AGENT_PI_MAX_RUNS:?set AITOWN_AGENT_PI_MAX_RUNS}
     tmpfs:
       - /tmp:size=16m,mode=1777
-    # The broker socket (never docker.sock), the API socket, the state, the digest lookup socket and one host
+    # The broker socket (never docker.sock), the API socket, the state, the two lookup sockets and one host
     # socket volume per CLI in this overlay.
     volumes:
       - broker-sock:/run/sandbox-broker
       - agent-runtime-api:/run/agent-runtime
       - agent-runtime-state:/var/lib/aitown/agent-runtime
       - agent-digest-sock:/run/aitown-digest
+      - dispatcher-github-sock:/run/aitown-github
       - agent-claude-sock:/run/agents/claude
       - agent-codex-sock:/run/agents/codex
       - agent-pi-sock:/run/agents/pi

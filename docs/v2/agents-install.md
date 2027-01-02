@@ -30,6 +30,10 @@ so the dispatcher is created once with the runtime socket and no run recreates i
   joins that group to connect. Neither the pi gateway nor a CLI container mounts it or receives
   `CREDENTIAL_GATEWAY_DIGEST_SOCKET` / `AITOWN_AGENT_IMAGE_DIGEST_SOCKET`. Without the agents overlay the socket
   and its volume do not exist.
+- The read-only GitHub tool (`github_read`, [Agents and GitHub](agent-github.md)) reaches the dispatcher the same
+  way: the volume `aitown-bright_dispatcher-github-sock` (a tmpfs of uid 1000, mode 0700) is mounted at
+  `/run/aitown-github` in the dispatcher, in the runtime and in the Hermes that runs the roles. No CLI container and
+  no sandbox mounts it.
 - pi has no login. Its keys are `ZAI_API_KEY`, `MINIMAX_API_KEY` and `KILOCODE_API_KEY` from the existing
   `bright_gateway_env` secrets; only its own gateway instance receives them, and it holds no key of its own.
 - The Lead decides how many agents a task has. The server only says what fits: the playbook calculates `max_runs`
