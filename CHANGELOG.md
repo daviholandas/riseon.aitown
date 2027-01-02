@@ -15,6 +15,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added (delivery metrics)
 - **Real numbers on the metrics screen:** lead time, time per stage, waiting for the owner, first-pass checks, autonomy and agent changes, computed from the recorded runs and the label history, also for tasks that already exist. Periods of 7, 30 or 90 days, a project filter, tokens by agent, the daily limits and the recent tasks with where their time went.
 - **Metrics of a task** on the item page, and lead time, waiting and cached share in `/metricas`. Definitions and API in `docs/v2/metrics.md`.
+### Changed (agy ready to be approved as Reviewer)
+- **The connector works with the real program:** the sandbox server and `session/set_model` had shapes that `agy` 1.6.7 ignores or refuses, and a separate application data directory per run signed it out. Proved with a signed-in session.
+- **Its own tools are kept out:** an agent definition without built-in tools and deny rules shipped in the image, and a run ends at once on any tool call outside the sandbox.
+- **Run data is removed** from beside the login by `agent-host`, without touching the login.
+- **Check before approval:** an enabled, unapproved agy can be signed in to and checked, and still gets no work.
+- The egress allowlist of agy has the three hosts it was seen to need. The repository defaults stay off.
 
 ### Changed (Telegram messages and panel)
 - **One look for every message:** the factory notifications and the watchdog alerts are Telegram rich messages with an icon, fields, what the owner has to do and buttons. When Telegram refuses the rich form, the same message goes out as plain HTML.

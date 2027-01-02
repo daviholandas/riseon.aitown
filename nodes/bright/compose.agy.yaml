@@ -7,7 +7,7 @@
 #
 # agy is not approved yet (ADR-0016): with bright_agy_enabled true and bright_agy_approved false the container runs
 # so the owner can sign in and test, and receives no work: AITOWN_AGENT_AGY_APPROVED is passed as 1 only when the
-# owner approved it, and the runtime then registers its connector (docs/v2/agent-runtime.md).
+# owner approved it, and only then the runtime gives agy a run (docs/v2/agent-runtime.md).
 name: aitown-bright
 
 x-healthcheck: &healthcheck

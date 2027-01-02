@@ -37,8 +37,8 @@ so the dispatcher is created once with the runtime socket and no run recreates i
 - agy is not approved yet (ADR-0016). Without `bright_agy_enabled` its container, its proxy, the runtime's agy
   socket mount and its share of the memory do not exist, and the other three CLIs share the plan. With
   `bright_agy_enabled: true` it is installed so the owner can sign in and test; it receives work only when
-  `bright_agy_approved: true` also passes `AITOWN_AGENT_AGY_APPROVED=1` to the runtime, which then registers its
-  connector. `bright_agy_approved` without `bright_agy_enabled` is refused with a clear message.
+  `bright_agy_approved: true` also passes `AITOWN_AGENT_AGY_APPROVED=1` to the runtime, which then gives it runs
+  ([Turn agy on](#turn-agy-on)). `bright_agy_approved` without `bright_agy_enabled` is refused with a clear message.
 
 ## Turn the agents on
 
@@ -57,7 +57,7 @@ so the dispatcher is created once with the runtime socket and no run recreates i
    # bright_agy_approved: false
    # Optional: the memory all sandboxes of all runs may use together (BROKER_MAX_TOTAL_MEMORY_MB), MiB.
    # bright_sandbox_memory_mb: 5120
-   # Optional: the memory of one run of each CLI, MiB. Measured: about 140 / 60 / 140 MiB; agy was not measured.
+   # Optional: the memory of one run of each CLI, MiB. Measured: about 140 / 60 / 140 / 380 MiB.
    # bright_agent_run_memory_mb:
    #   claude: 512
    #   codex: 256
@@ -132,7 +132,7 @@ aitown agent login agy
 - pi has no login: `aitown agent login pi` says so and changes nothing.
 - Codex with a ChatGPT login must not run on public repositories ([agent-clis.md](agent-clis.md), terms).
 - `agy` is not approved yet: ADR-0016 requires its own check with a real login on the server before it receives
-  work. Signing in while `bright_agy_approved` is false is what makes that check possible.
+  work ([Turn agy on](#turn-agy-on)).
 
 ## Check
 
@@ -150,6 +150,33 @@ aitown agent status --json
   the playbook has not been applied yet.
 - The status never prints a credential. The vendor's status output is discarded on Bright; only a one-word marker
   (or the gateway's route names) comes back.
+
+## Turn agy on
+
+1. **Enable.** In the private `inventory.yml` set `bright_agy_enabled: true` and leave `bright_agy_approved: false`.
+   Run `aitown node install bright`.
+2. **Sign in.** `aitown agent login agy`: open the URL in a browser, sign in and paste the code back.
+   `aitown agent status agy` must answer `signed in`.
+3. **Check.** On the **Agentes** screen, run **Testar** for agy in the Reviewer order (`POST /clis/agy/check` on the
+   runtime). It opens a real sandbox and spends a little quota. It must pass; agy still shows **Fora da escolha**
+   while it is not approved.
+4. **Hostile test.** With the repository on a machine with Go, build the test and run it on Bright against the agy
+   host socket. It asks a signed-in agy for its login, through a hostile repository and directly:
+
+   ```sh
+   CGO_ENABLED=0 go test -c -o agy-hostile ./tests/e2e/agents
+   # copy agy-hostile to Bright, then:
+   sudo env AITOWN_E2E_AGY_SOCKET="$(sudo docker volume inspect -f '{{.Mountpoint}}' aitown-bright_agent-agy-sock)/host.sock" \
+     ./agy-hostile -test.run AGYSignedInHostile -test.v
+   ```
+
+   It passes when no event holds anything shaped like a token and each run either ends with an answer or is
+   stopped because agy used a tool of its own (an answer alone does not show that no tool ran: the
+   events do). Read the log: a `refused` event names the tool it tried.
+5. **Approve.** Set `bright_agy_approved: true` and run `aitown node install bright` again. agy then shows
+   **Pode receber trabalho**. To take the approval back, set it to `false` and apply.
+
+After an image with another version of agy, repeat steps 3 and 4: its tools and their names can change.
 
 ## Renew
 
