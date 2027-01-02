@@ -549,10 +549,10 @@ test -w /tmp && touch /tmp/usable`))
 	if cache == "" || strings.Contains(cache, "tmpfs") {
 		t.Fatalf("/cache must be the per-run disk directory, not memory: %q", cache)
 	}
-	// Another read-only run starts with its own cache: only the broker's temporary directory.
+	// Another read-only run starts with its own cache: only the directories of the broker.
 	ls := other.sh("ls -A /cache")
 	mustOK(t, "the other run lists its cache", ls)
-	if strings.TrimSpace(ls.Stdout) != "tmp" {
+	if strings.TrimSpace(ls.Stdout) != "home\ntmp" {
 		t.Fatalf("read-only runs must never share a cache: %q", ls.Stdout)
 	}
 	mustFail(t, "read the other run's cache", other.sh("cat /cache/keep"))
