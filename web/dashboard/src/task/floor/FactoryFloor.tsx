@@ -1,4 +1,4 @@
-import { useEffect } from 'react';
+import { useCallback, useEffect } from 'react';
 import { actions, state, syncLivePolling, traceKey, type TaskDetail } from '../../../js/app/shell.js';
 import { t } from '../../i18n';
 import { Icon } from '../../ui/Icon';
@@ -36,9 +36,9 @@ export function FactoryFloor({ task }: { task: TaskDetail }) {
     };
   }, [task.repo, task.number, selectedRunId]);
 
-  const onSelect = (id: string) => {
+  const onSelect = useCallback((id: string) => {
     actions.selectPart(id);
-  };
+  }, []);
 
   return (
     <section className="iso-panel" aria-labelledby="floor-heading">

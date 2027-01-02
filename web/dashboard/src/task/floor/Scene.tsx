@@ -1,7 +1,10 @@
-import { memo, useEffect, useState, type KeyboardEvent } from 'react';
+import { memo, useEffect, useState } from 'react';
 import { sanitizeSingleLine } from '../../../js/app/shell.js';
 import { t } from '../../i18n';
 import type { Station } from './stations';
+
+const GATE_CUBE: [string, string, string, string] = ['#5cf0ff', '#008fa3', '#005566', '#00e5ff'];
+const PART_CUBE: [string, string, string, string] = ['#6ef7be', '#0c8a58', '#065736', '#14f195'];
 
 function useReducedMotion(): boolean {
   const [reduced, setReduced] = useState(() =>
@@ -240,12 +243,7 @@ const StationNode = memo(function StationNode({
   const cancelled = state === 'cancelled';
   const waiting = state === 'waiting' || state === 'queued';
 
-  const onKeyDown = (event: KeyboardEvent<SVGGElement>) => {
-    if (event.key === 'Enter' || event.key === ' ') {
-      event.preventDefault();
-      onSelect(id);
-    }
-  };
+
 
   if (kind === 'gate') {
     const stroke = disagree ? '#ffb800' : done ? '#14f195' : running ? '#00e5ff' : failed ? '#ff2a5f' : returned ? '#ffb800' : '#4a5f85';
@@ -259,7 +257,6 @@ const StationNode = memo(function StationNode({
         data-iso={id}
         transform={`translate(${cx},${cy})`}
         onClick={() => onSelect(id)}
-        onKeyDown={onKeyDown}
       >
         <polygon points="0,-28 56,0 0,28 -56,0" fill={fill} stroke={stroke} strokeWidth="1.8" strokeDasharray={dashed} />
         <path d="M-32,-4 L-32,-44 L0,-60 L32,-44 L32,-4" stroke={stroke} strokeWidth="3.2" strokeDasharray={archDash} fill="none" />
@@ -303,7 +300,6 @@ const StationNode = memo(function StationNode({
       data-iso={id}
       transform={`translate(${cx},${cy})`}
       onClick={() => onSelect(id)}
-      onKeyDown={onKeyDown}
     >
       {done ? (
         <>
@@ -497,8 +493,8 @@ export function Scene({
           broken,
           dur: '1.9s',
           cubeColors: target.station.kind === 'gate'
-            ? ['#5cf0ff', '#008fa3', '#005566', '#00e5ff']
-            : ['#6ef7be', '#0c8a58', '#065736', '#14f195'],
+            ? GATE_CUBE
+            : PART_CUBE,
           reducedMotion,
           mx: x1 + (x2 - x1) * markerT,
           my: y1 + (y2 - y1) * markerT,
@@ -515,7 +511,6 @@ export function Scene({
         fill="none"
         role="img"
         aria-label={t('floor.sceneLabel')}
-        aria-hidden={undefined}
       >
         <defs>
           <filter id="floorGlowCyan" x="-30%" y="-30%" width="160%" height="160%">

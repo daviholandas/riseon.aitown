@@ -15,7 +15,7 @@ import {
   type TaskDetail,
 } from '../../js/app/shell.js';
 import { t } from '../i18n';
-import { Chip, StageBar } from '../ui/parts';
+import { StageBar } from '../ui/parts';
 
 function latestRunOf(task: TaskDetail) {
   if (task.run) return task.run;
@@ -97,7 +97,7 @@ export function TaskHeader({ task }: { task: TaskDetail }) {
             {refText}
           </a>
         ) : (
-          <Chip tone="plasma">{refText}</Chip>
+          <span className="af-chip af-chip-plasma task-issue-chip">{refText}</span>
         )}
         {(canStop || canMove) && (
           <div className="task-header-actions">

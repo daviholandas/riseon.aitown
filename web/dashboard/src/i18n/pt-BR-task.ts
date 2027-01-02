@@ -22,7 +22,7 @@ export const task = {
   'task.header.stageBarLabel': 'Etapa {stage}',
   'task.header.sensitive': 'SENSÍVEL',
   'task.header.round': 'Rodada {round}',
-  'task.header.removed': 'Issue removida',
+  'task.header.removed': 'Issue removida: a issue saiu da lista monitorada',
   'task.header.returning': 'Devolvida para {stage}',
 
   'task.proof.title': 'AGENTE VS PROVA GITHUB',

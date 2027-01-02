@@ -21,6 +21,7 @@ const post = (path, body = {}) =>
 const setScenario = (scenario) => post('/__dev/scenario', { scenario });
 
 async function openTask(hash) {
+  await browser.goto('about:blank');
   await browser.goto(`${baseUrl}/${hash}`);
   if (!signedIn) {
     await browser.waitFor(`document.querySelector('#login-password')`);
@@ -36,7 +37,7 @@ async function openTask(hash) {
 
 async function waitForTask(number) {
   await browser.waitFor(
-    `document.querySelector('.task-issue-chip')?.textContent.includes('#${number}') && document.querySelector('.iso-svg')`,
+    `document.querySelector('.task-header')?.textContent.includes('#${number}') && document.querySelector('.iso-svg')`,
   );
 }
 

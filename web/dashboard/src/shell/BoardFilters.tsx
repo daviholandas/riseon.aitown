@@ -9,8 +9,9 @@ interface Option {
 }
 
 // BoardFilters lives in the side menu, because the board of the prototype has no place for it.
-export function BoardFilters({ collapsed, onExpand }: { collapsed: boolean; onExpand: () => void }) {
+export function BoardFilters({ collapsed, onExpand, choose }: { collapsed: boolean; onExpand: () => void; choose: (run: () => unknown) => () => void }) {
   const active = filtersActive();
+  const onArchive = state.route.view === 'archive';
   const head = (
     <>
       <span className="sidebar-dot-wrap" aria-hidden="true">
@@ -20,34 +21,56 @@ export function BoardFilters({ collapsed, onExpand }: { collapsed: boolean; onEx
       <span className="sidebar-label">{t('filters.title')}</span>
     </>
   );
+  const archiveBtn = (
+    <button
+      type="button"
+      className="sidebar-item"
+      data-focus-key="sidebar-archive"
+      data-tooltip={t('archive.nav')}
+      aria-label={t('archive.nav')}
+      aria-current={onArchive ? 'page' : undefined}
+      onClick={choose(() => actions.navigate('archive'))}
+    >
+      <Icon name="archive" className="icon icon-nav" />
+      <span className="sidebar-label">{t('archive.nav')}</span>
+    </button>
+  );
   if (collapsed) {
     return (
       <div className="sidebar-group sidebar-filters">
-        <button
-          type="button"
-          className="sidebar-item"
-          data-focus-key="sidebar-filters"
-          data-tooltip={t('filters.title')}
-          aria-label={t('filters.title')}
-          onClick={onExpand}
-        >
-          {head}
-        </button>
+        {!onArchive && (
+          <button
+            type="button"
+            className="sidebar-item"
+            data-focus-key="sidebar-filters"
+            data-tooltip={t('filters.title')}
+            aria-label={t('filters.title')}
+            onClick={onExpand}
+          >
+            {head}
+          </button>
+        )}
+        {archiveBtn}
       </div>
     );
   }
   const repos = filterRepos().map((repo) => ({ id: repo, label: repo }));
   return (
     <div className="sidebar-group sidebar-filters" role="group" aria-label={t('filters.title')}>
-      <div className="sidebar-filters-title">{head}</div>
-      <Filter name="repo" label="filters.repo" all="filters.allRepos" options={repos} />
-      <Filter name="type" label="filters.type" all="filters.allTypes" options={[...TYPES, { id: NO_TYPE, label: t('filters.noType') }]} />
-      <Filter name="priority" label="filters.priority" all="filters.allPriorities" options={PRIORITIES} />
-      {active && (
-        <button type="button" className="af-btn af-btn-xs" data-focus-key="filter-reset" onClick={() => actions.resetFilters()}>
-          {t('filters.clear')}
-        </button>
+      {!onArchive && (
+        <>
+          <div className="sidebar-filters-title">{head}</div>
+          <Filter name="repo" label="filters.repo" all="filters.allRepos" options={repos} />
+          <Filter name="type" label="filters.type" all="filters.allTypes" options={[...TYPES, { id: NO_TYPE, label: t('filters.noType') }]} />
+          <Filter name="priority" label="filters.priority" all="filters.allPriorities" options={PRIORITIES} />
+          {active && (
+            <button type="button" className="af-btn af-btn-xs" data-focus-key="filter-reset" onClick={() => actions.resetFilters()}>
+              {t('filters.clear')}
+            </button>
+          )}
+        </>
       )}
+      {archiveBtn}
     </div>
   );
 }

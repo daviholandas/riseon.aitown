@@ -1,8 +1,6 @@
+import { agentLabel, layoutPlanParts, partWaitLines } from '../plan';
 import {
-  agentLabel,
   agentText,
-  layoutPlanParts,
-  partWaitLines,
   roleLabel,
   runCurrentActivity,
   sanitizeSingleLine,
@@ -45,7 +43,7 @@ function lastRun(runs: Run[] | undefined): Run | null {
 }
 
 function partDoing(part: Part, task: TaskDetail, run: Run | null): string {
-  const waits = partWaitLines(part, task, task.plan);
+  const waits = partWaitLines(part, task, task.plan?.parts ?? []);
   if (part.state === 'running' && run) return runCurrentActivity(run);
   if ((part.state === 'waiting' || part.state === 'queued') && waits.length > 0) return waits.join(' · ');
   if (part.state === 'failed' && run?.error) return sanitizeSingleLine(run.error, 220);
@@ -214,9 +212,7 @@ export function taskStations(task: TaskDetail): Station[] {
     const meta = PART_STATES[st];
     const doing = st === 'running' && run
       ? runCurrentActivity(run)
-      : st === 'failed' && (task.blocked_reason || run?.error)
-        ? sanitizeSingleLine(task.blocked_reason || run?.error || '', 220)
-        : run?.summary
+      : run?.summary
           ? shortenRunSummary(run.summary, 180).text
           : sanitizeSingleLine(task.title, 220);
 

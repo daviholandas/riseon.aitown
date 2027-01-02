@@ -179,8 +179,12 @@ export function createMockServer({ scenario = 'default', autoAuth = false } = {}
     if (req.method === 'POST' && pathname === '/__dev/trigger-sse') {
       try {
         const body = await readJsonBody(req);
-        if (body.mutateTitle && db.items[0]) {
-          db.items[0].title = String(body.mutateTitle);
+        const target = body.mutateNumber
+          ? db.items.find((it) => it.number === Number(body.mutateNumber))
+          : db.items[0];
+        if (target) {
+          if (body.mutateTitle !== undefined) target.title = String(body.mutateTitle);
+          if (body.mutateBody !== undefined) target.body_markdown = String(body.mutateBody);
         }
       } catch {
         // ignore optional body
