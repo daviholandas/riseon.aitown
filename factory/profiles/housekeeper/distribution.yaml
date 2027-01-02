@@ -1,0 +1,11 @@
+name: housekeeper
+version: 2.0.0
+description: "AI Town v2 Housekeeper: investigates failures of the factory and proposes the fix."
+hermes_requires: ">=1.0.0"
+author: "AI Town Contributors"
+license: "Apache-2.0"
+distribution_owned:
+  - SOUL.md
+  - profile.yaml
+  - skills/
+  - distribution.yaml

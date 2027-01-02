@@ -11,12 +11,12 @@ import (
 	"github.com/daviholandas/riseon.aitown/internal/agentrt"
 )
 
-// roleProfileDir is the profile directory of each role in factory/profiles. The housekeeper has no profile yet,
-// so it has no skills.
+// roleProfileDir is the profile directory of each role in factory/profiles.
 var roleProfileDir = map[agentrt.Role]string{
-	agentrt.Lead:     "architect-lead",
-	agentrt.Engineer: "engineer",
-	agentrt.Reviewer: "reviewer",
+	agentrt.Lead:        "architect-lead",
+	agentrt.Engineer:    "engineer",
+	agentrt.Reviewer:    "reviewer",
+	agentrt.Housekeeper: "housekeeper",
 }
 
 var skillNameRegexp = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*$`)

@@ -95,7 +95,7 @@ func (r *Runtime) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 }
 func (r *Runtime) postRun(w http.ResponseWriter, req *http.Request) {
 	var in runRequest
-	if decodeBody(w, req, maxBody, &in) != nil || !runIDPattern.MatchString(in.ID) || (in.Role != Lead && in.Role != Engineer && in.Role != Reviewer) || in.CLI == "" || strings.TrimSpace(in.Prompt) == "" || strings.ContainsRune(in.Prompt, 0) || len(in.Prompt) > 120*1024 || len(in.Model) > 512 || in.TokenLimit < 0 || in.TokenLimit > 1e12 || in.TimeoutSeconds < 0 || in.TimeoutSeconds > 86400 || in.MemoryMB < 0 {
+	if decodeBody(w, req, maxBody, &in) != nil || !runIDPattern.MatchString(in.ID) || (in.Role != Lead && in.Role != Engineer && in.Role != Reviewer && in.Role != Housekeeper) || in.CLI == "" || strings.TrimSpace(in.Prompt) == "" || strings.ContainsRune(in.Prompt, 0) || len(in.Prompt) > 120*1024 || len(in.Model) > 512 || in.TokenLimit < 0 || in.TokenLimit > 1e12 || in.TimeoutSeconds < 0 || in.TimeoutSeconds > 86400 || in.MemoryMB < 0 {
 		problem(w, 400, "invalid run request or role profile unavailable")
 		return
 	}
