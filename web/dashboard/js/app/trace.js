@@ -3,7 +3,7 @@
 import { ApiError, api } from '../api.js';
 import { findFailingStep, sanitizeSingleLine } from '../format.js';
 import { notify, state, traceKey } from '../state.js';
-import { announce } from '../ui.js';
+import { announce } from './notices.js';
 import { loadBoard, loadDetail, reqSeq } from './loaders.js';
 import { isNearBottom, syncLivePolling } from './polling.js';
 import { handleAuthError } from './session.js';

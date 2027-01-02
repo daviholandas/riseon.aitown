@@ -3,9 +3,10 @@ import { state } from '../js/app/shell.js';
 import { Agents } from './agents/Agents';
 import { Archive } from './archive/Archive';
 import { Board } from './board/Board';
-import { LegacyView } from './bridge/LegacyView';
+import { Health } from './health/Health';
 import { Home } from './home/Home';
 import { Login } from './login/Login';
+import { Metrics } from './metrics/Metrics';
 import { Projects } from './projects/Projects';
 import { FactoryEmpty } from './shell/FactoryEmpty';
 import { Header } from './shell/Header';
@@ -14,6 +15,8 @@ import { Sidebar } from './shell/Sidebar';
 import { StaleBanner } from './shell/StaleBanner';
 import { Task } from './task/Task';
 import { useMediaQuery } from './ui/hooks';
+import { DialogHost } from './ui/DialogHost';
+import { Toasts } from './ui/Toasts';
 
 const DESKTOP = '(min-width: 1024px)';
 const SIDEBAR_KEY = 'factory_dashboard_sidebar_open';
@@ -42,8 +45,10 @@ function Screen() {
       return <Agents />;
     case 'projects':
       return <Projects />;
-    default:
-      return <LegacyView />;
+    case 'metrics':
+      return <Metrics />;
+    case 'health':
+      return <Health />;
   }
 }
 
@@ -76,10 +81,12 @@ export function App(_: { version: number }) {
 
   const closeDrawer = useCallback(() => setDrawerOpen(false), []);
 
-  if (state.auth === 'unauthenticated') return <Login />;
+  if (state.auth === 'unauthenticated') return <><Login /><DialogHost /><Toasts /></>;
   const open = desktop ? desktopOpen : drawerOpen;
   return (
     <>
+      <DialogHost />
+      <Toasts />
       <Header open={open} onToggle={toggle} toggleRef={toggleRef} />
       <Sidebar desktop={desktop} open={open} onClose={closeDrawer} onExpand={toggle} toggleRef={toggleRef} />
       {/* Behind the open drawer nothing takes the focus: only the header and the menu stay reachable. */}

@@ -2,7 +2,8 @@
 
 import { buildRunReportText, findFailingStep, isRunActive } from '../../format.js';
 import { notify, state, traceKey } from '../../state.js';
-import { announce, copyPlainText, showToast } from '../../ui.js';
+import { copyPlainText } from '../clipboard.js';
+import { announce, showToast } from '../notices.js';
 import { ensureLiveElapsedTicker, findRunById, stopLivePoll, syncLivePolling } from '../polling.js';
 import { loadRunTrace } from '../trace.js';
 

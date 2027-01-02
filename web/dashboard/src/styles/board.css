@@ -1,3 +1,9 @@
+.is-pending {
+  opacity: 0.78;
+  border-color: var(--af-plasma-line);
+  border-style: dashed;
+}
+
 /* Board screen matched to web/design/acid-foundry-master-v2.html (renderBoard). */
 .board-main,
 .board-stack,

@@ -339,9 +339,9 @@ test('Runs: traces, filters, diagnostics, old run, endpoint error, retry, warnin
   await new Promise((r) => setTimeout(r, 250));
   assert.equal(await browser.evalJs(`Boolean(document.querySelector('.run-details')?.open)`), true);
 
-  await browser.evalJs(`Array.from(document.querySelectorAll('.seg-btn')).find((b) => b.textContent.includes('Só problemas')).click()`);
+  await browser.evalJs(`Array.from(document.querySelectorAll('.seg-opt')).find((b) => b.textContent.includes('Só problemas')).click()`);
   await browser.waitFor(`document.querySelectorAll('.step-row').length === 2`);
-  await browser.evalJs(`Array.from(document.querySelectorAll('.seg-btn')).find((b) => b.textContent.includes('Tudo')).click()`);
+  await browser.evalJs(`Array.from(document.querySelectorAll('.seg-opt')).find((b) => b.textContent.includes('Tudo')).click()`);
   await browser.waitFor(`document.querySelectorAll('.step-row').length === 6`);
 
   // 2. Provider switch by quota (#402).
@@ -393,9 +393,9 @@ test('Runs: traces, filters, diagnostics, old run, endpoint error, retry, warnin
   // 7. Endpoint error + retry (#407).
   await openSection('#item/octo-org/example/407', 'runs', '[data-run-id="run-407-1"] .run-details-summary');
   await browser.evalJs(`document.querySelector('[data-run-id="run-407-1"] .run-details-summary').click()`);
-  await browser.waitFor(`document.querySelector('.run-trace-body .state-error')`);
+  await browser.waitFor(`document.querySelector('.run-trace-body .run-note-crit')`);
   await post('/__dev/set-trace-error', { key: 'octo-org/example#407:run-407-1', clear: true });
-  await browser.evalJs(`document.querySelector('.run-trace-body .state-error button').click()`);
+  await browser.evalJs(`document.querySelector('.run-trace-body .run-note-crit button').click()`);
   await browser.waitFor(`document.querySelector('.run-trace-body')?.innerText.includes('Esta execução é anterior ao histórico detalhado.')`);
 
   // 8. Pull-request warning & cache token split ONLY inside details (#53).

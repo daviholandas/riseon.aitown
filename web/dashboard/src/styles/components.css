@@ -1,5 +1,4 @@
-/* The pieces of the prototype (web/design/acid-foundry-master-v2.html) shared by the screens. Same values; the names
-   carry "af-" because styles.css still has .chip, .btn and .stage-pill for the screens that did not move yet. */
+/* The pieces of the prototype (web/design/acid-foundry-master-v2.html) shared by the screens. Same values. */
 .af-main { padding: 15px 14px calc(106px + env(safe-area-inset-bottom)); }
 /* .af-main has the margins of the prototype, so the workspace adds none. */
 .workspace:has(> .af-main) { padding: 0; gap: 0; }
@@ -25,10 +24,17 @@
 .af-rail-sec { border-left: 3px solid var(--af-sec); }
 
 .af-chip {
-  display: inline-flex; align-items: center; gap: 5px;
-  padding: 3px 8px; border-radius: 6px;
-  font-family: var(--af-font-mono); font-size: 10.5px; font-weight: 700;
-  border: 1px solid var(--af-border-strong); background: var(--af-bg-elevated); color: var(--af-ink-secondary);
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 8px;
+  border-radius: 6px;
+  font-family: var(--af-font-mono);
+  font-size: 10.5px;
+  font-weight: 700;
+  border: 1px solid var(--af-border-strong);
+  background: var(--af-bg-elevated);
+  color: var(--af-ink-secondary);
 }
 .af-chip-forge { background: var(--af-forge-tint); border-color: var(--af-forge-line); color: var(--af-forge-ink); }
 .af-chip-plasma { background: var(--af-plasma-tint); border-color: var(--af-plasma-line); color: var(--af-plasma-ink); }
@@ -38,18 +44,32 @@
 .af-chip-sec { background: var(--af-sec-tint); border-color: var(--af-sec-line); color: var(--af-sec-ink); }
 
 .af-btn {
-  border: 1px solid var(--af-border-strong); background: var(--af-bg-elevated); color: var(--af-ink-primary);
-  padding: 8px 12px; min-height: 34px; border-radius: 8px;
-  font-family: var(--af-font-body); font-size: 12px; font-weight: 700; text-decoration: none;
-  cursor: pointer; display: inline-flex; align-items: center; justify-content: center; gap: 6px;
-  position: relative; transition: all 140ms ease;
+  border: 1px solid var(--af-border-strong);
+  background: var(--af-bg-elevated);
+  color: var(--af-ink-primary);
+  padding: 8px 12px;
+  min-height: 34px;
+  border-radius: 8px;
+  font-family: var(--af-font-body);
+  font-size: 12px;
+  font-weight: 700;
+  text-decoration: none;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  position: relative;
+  transition: all 140ms ease;
 }
 .af-btn:hover { border-color: var(--af-plasma); }
 .af-btn:active { transform: scale(0.97); }
 .af-btn:disabled { opacity: 0.55; cursor: default; transform: none; }
 .af-btn-forge {
   background: linear-gradient(135deg, #ff6b00, #ff851b);
-  border-color: #ff9e4a; color: #07090e; box-shadow: 0 4px 16px rgba(255, 107, 0, 0.32);
+  border-color: #ff9e4a;
+  color: #07090e;
+  box-shadow: 0 4px 16px rgba(255, 107, 0, 0.32);
 }
 .af-btn-crit { background: var(--af-crit-tint); border-color: var(--af-crit-line); color: var(--af-crit-text); }
 .af-btn-xs { padding: 5px 9px; min-height: 28px; font-size: 11px; border-radius: 6px; }
@@ -67,14 +87,25 @@
 .af-grid-2 { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; }
 
 .af-input, .af-select {
-  background: var(--af-input-bg); border: 1px solid var(--af-border-strong); border-radius: 8px;
-  padding: 9px 11px; min-height: 44px; min-width: 0; color: var(--af-ink-primary); font: inherit; font-size: 12.5px;
+  background: var(--af-input-bg);
+  border: 1px solid var(--af-border-strong);
+  border-radius: 8px;
+  padding: 9px 11px;
+  min-height: 44px;
+  min-width: 0;
+  color: var(--af-ink-primary);
+  font: inherit;
+  font-size: 12.5px;
 }
 .af-input { width: 100%; }
 .af-input:focus, .af-select:focus { border-color: var(--af-plasma); }
 
 .af-details {
-  padding: 8px 10px; border: 1px solid var(--af-border-subtle); border-radius: 8px; background: var(--af-input-bg); font-size: 11.5px;
+  padding: 8px 10px;
+  border: 1px solid var(--af-border-subtle);
+  border-radius: 8px;
+  background: var(--af-input-bg);
+  font-size: 11.5px;
 }
 .af-details > summary { position: relative; color: var(--af-plasma-ink); font-size: 11px; font-weight: 700; cursor: pointer; }
 .af-details > summary::after { content: ''; position: absolute; inset: -14px 0; }

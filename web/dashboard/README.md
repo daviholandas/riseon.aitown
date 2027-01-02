@@ -2,7 +2,7 @@
 
 Strict-CSP control-plane front-end built with **React 19**, **TypeScript** and **Vite** (implements `BOARD-CONTRACT.md`, see [ADR-0018](../../docs/en/adr/ADR-0018-react-dashboard.md)).
 
-- New shell, login, Home, Board, tokens, i18n catalog (`src/i18n/pt-BR.ts`) and bridge live in `src/`. Existing screens stay in `js/` and mount through `src/bridge/LegacyView.tsx` while they migrate.
+- `src/` has every screen (login, Home, Board, Task, Agentes, Projetos, Métricas, Saúde), the dialogs and toasts (`src/ui/`), the styles (`src/styles/`) and the texts (`src/i18n/`). `js/` has what has no screen: the API client, the state, the actions, the live updates and the texts of the server values.
 - Fonts (`Space Grotesk`, `Plus Jakarta Sans`, `JetBrains Mono`) are self-hosted via `@fontsource` (`latin` and `latin-ext` only). No CDN, no service worker, no offline cache of factory data.
 - Strict CSP compatible: no inline `<script>`, no inline `<style>`, no `style` prop or attribute, no `dangerouslySetInnerHTML`/`innerHTML`, and no `data:` URLs (`assetsInlineLimit: 0`).
 - Untrusted text from issues and agents is rendered with DOM text nodes and a safe Markdown-to-DOM subset that allows `https://` links only.
@@ -49,7 +49,7 @@ make dashboard-test
 ```
 
 `make dashboard-test` installs packages if the manifest or lock changed, type-checks (`tsc --noEmit`), builds `dist/`, and runs:
-- `test-unit.mjs`: unit tests for formatting, Markdown safety, state helpers, and legacy views.
+- `test-unit.mjs`: unit tests for formatting, Markdown safety, and state helpers.
 - `test-browser.mjs`: headless Chrome E2E tests covering moves, conflicts, the proof of a task, XSS, SSE, themes, and auth expiry.
 - `test-shell-browser.mjs`: login states, header + sidebar rail (open/close/reload persistence/tooltips) and mobile drawer (focus/Escape/backdrop/scroll lock), bottom dock, 1024 px breakpoint, horizontal overflow at 390/768/1024/1440, strict CSP (`securitypolicyviolation`) on every route/theme/width, AA contrast for muted ink, reduced motion, manifest and icons, and zero requests outside the origin.
 - `test-home-browser.mjs`: Home: what waits for the owner, its actions, conflicts, loading, error and widths.
@@ -61,3 +61,8 @@ make dashboard-test
 - `test-agents-browser.mjs`: Agentes: the CLIs and their logins, the order of each team by drag, touch, keyboard and arrows, the test of a member and of the chain, confirmation of what was not tested, conflicts, drafts that survive navigation, and the editor of models without the runtime.
 - `test-projects-browser.mjs`: Projetos: connected projects, pause, readiness, labels, connect and disconnect.
 - `test-prepare-browser.mjs`: Projetos: the five steps that prepare a repository, from the diagnosis to the connection.
+- `test-metrics-browser.mjs`: Métricas: period and project, the indicators, recent tasks, tokens, limits and servers, with "sem dados" for what is not known.
+- `test-health-browser.mjs`: Saúde: what waits for the owner, open problems, investigations and repairs, and an unknown state that is never shown as healthy.
+- `test-dialogs-browser.mjs`: the dialogs (new task, confirmation with a preview, close a task) and the toasts above them.
+
+`node web/dashboard/dev/capture-shots.mjs [directory] [screen]` takes a screenshot of each screen at 390, 768 and 1440 px in both themes.

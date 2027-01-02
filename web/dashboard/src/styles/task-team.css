@@ -1,3 +1,30 @@
+progress.meter-bar {
+  width: 100%;
+  height: 10px;
+  border: 0;
+  border-radius: 999px;
+  overflow: hidden;
+  appearance: none;
+  background: var(--af-bg-elevated);
+}
+
+progress.meter-bar::-webkit-progress-bar {
+  background: var(--af-bg-elevated);
+  border-radius: 999px;
+}
+
+progress.meter-bar::-webkit-progress-value {
+  background: var(--af-plasma-ink);
+  border-radius: 999px;
+}
+
+progress.meter-bar::-moz-progress-bar {
+  background: var(--af-plasma-ink);
+  border-radius: 999px;
+}
+progress.meter-crit::-webkit-progress-value,
+progress.meter-crit::-moz-progress-bar { background: var(--af-crit); }
+
 /* Task page: division and team. Archive of the Board. */
 
 .team-root {
@@ -449,6 +476,7 @@
 }
 
 .part-budget-meter {
+  flex: none;
   width: 100%;
   max-width: 360px;
   height: 6px;

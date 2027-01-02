@@ -698,13 +698,13 @@ test('Owner merge (#53 at 390px), close task dialog (#105), and finish without s
   await openTask(105);
   await openSidebar();
   await browser.evalJs(`document.querySelector('[data-focus-key="close-task"]').click()`);
-  await browser.waitFor(`document.querySelector('dialog[open] #close-task-title')`);
+  await browser.waitFor(`document.querySelector('dialog[data-dialog-kind="close"][open] .ta-dialog-title')`);
   const dialogText = await browser.evalJs(`document.querySelector('dialog[open]').innerText`);
   assert.match(dialogText, /trabalho que o agente ainda não entregou será perdido/);
   for (const jargon of ['stage:done', 'not_planned', 'label sensitive', 'completed']) {
     assert.equal(dialogText.includes(jargon), false, `jargon "${jargon}"`);
   }
-  await browser.evalJs(`Array.from(document.querySelectorAll('dialog[open] .modal-actions button')).find((b) => b.textContent.trim() === 'Cancelar').click()`);
+  await browser.evalJs(`Array.from(document.querySelectorAll('dialog[data-dialog-kind="close"][open] .ta-dialog-foot button')).find((b) => b.textContent.trim() === 'Cancelar').click()`);
   await browser.waitFor(`!document.querySelector('dialog[open]')`);
 
   await openSidebar();
@@ -712,7 +712,7 @@ test('Owner merge (#53 at 390px), close task dialog (#105), and finish without s
   await browser.waitFor(`document.querySelector('dialog[open] #close-task-pr')`);
   await browser.evalJs(`
     document.querySelector('dialog[open] #close-task-pr').click();
-    Array.from(document.querySelectorAll('dialog[open] .modal-actions button')).find((b) => b.textContent.includes('Encerrar task')).click();
+    Array.from(document.querySelectorAll('dialog[data-dialog-kind="close"][open] .ta-dialog-foot button')).find((b) => b.textContent.includes('Encerrar task')).click();
   `);
   await browser.waitFor(`document.querySelector('.owner-note')?.textContent.includes('Task encerrada: Cancelada')`);
   const closedText = await browser.evalJs(`document.querySelector('.owner-note').textContent`);
@@ -736,6 +736,12 @@ test('Owner merge (#53 at 390px), close task dialog (#105), and finish without s
   await browser.evalJs(`window.location.hash = '#item/octo-org/example/994'`);
   await browser.waitFor(`window.__factoryState.detail.data?.number === 994 && document.querySelector('.owner-card')`);
   assert.match(await browser.evalJs(`document.querySelector('.owner-card')?.textContent || ''`), /Concluir sem homologação/);
+  await browser.evalJs(`document.querySelector('[data-focus-key="finish-without-staging"]').click()`);
+  await browser.waitFor(`document.querySelector('dialog[data-dialog-kind="close"][open]')`);
+  assert.match(await browser.evalJs(`document.querySelector('dialog[data-dialog-kind="close"]').textContent`), /sem passar por homologação/);
+  assert.equal(await browser.evalJs(`document.querySelectorAll('dialog[data-dialog-kind="close"] input[type="radio"]').length`), 0);
+  await press('Escape', { keyCode: 27 });
+  await browser.waitFor(`!document.querySelector('dialog[open]')`);
 
   await setInterceptedDetail({ ...staged, closing: { outcome: 'cancelled', error: 'A execução ainda não confirmou a parada.' } }, { projects: [{ repo: 'octo-org/example', deploy_configured: false }] });
   await post('/__dev/trigger-sse', {});

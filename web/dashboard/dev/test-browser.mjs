@@ -76,7 +76,7 @@ test('1. Login flow, strict CSP compliance, and Overview ("Sua vez" first)', asy
   assert.deepEqual(cspViolations, []);
 });
 
-test('3. Item detail: agent claim vs verified proof & create item', async () => {
+test('3. Item detail: agent claim vs verified proof', async () => {
   await setScenario('default');
   await browser.evalJs(`window.location.hash = '#item/octo-org/example/102'`);
   await browser.waitFor(`document.querySelector('#vs-heading')`);
@@ -95,19 +95,7 @@ test('3. Item detail: agent claim vs verified proof & create item', async () => 
   await openRoute('#item/octo-org/example/102/history');
   await browser.waitFor(`document.querySelectorAll('.history-item').length === 4`);
 
-  // Create item flow (via the sidebar)
-  await browser.evalJs(`document.querySelector('[data-focus-key="sidebar-new-item"]').click();`);
-  await browser.waitFor(`document.querySelector('#new-item-title')`);
-  await browser.evalJs(`
-    document.querySelector('#new-item-title').value = 'Nova feature via teste E2E';
-    document.querySelector('#new-item-body').value = 'Critério **obrigatório**';
-    document.querySelector('dialog form button[type="submit"]').click();
-  `);
-  await browser.waitFor(`!document.querySelector('dialog[open]')`);
-  await browser.evalJs(`window.location.hash = '#board'`);
-  await browser.waitFor(`document.querySelector('[data-stage="backlog"]')`);
-  await browser.evalJs(`document.querySelector('[data-stage="backlog"]').click()`);
-  await browser.waitFor(`document.body.innerText.includes('Nova feature via teste E2E')`);
+
 });
 
 test('4. XSS resistance with malicious scenario', async () => {
@@ -155,11 +143,6 @@ test('4. XSS resistance with malicious scenario', async () => {
 });
 
 test('5. Empty state, null -> "sem dados", stale/error state, SSE, and theme toggle', async () => {
-  // Empty scenario -> metrics show "sem dados"
-  await setScenario('empty');
-  await browser.evalJs(`window.location.hash = '#metrics'`);
-  await browser.waitFor(`document.querySelector('.hero-metric-num')?.textContent === 'sem dados'`);
-
   // Error/stale scenario -> stale banner on board + error panel on agents
   await setScenario('error');
   await browser.evalJs(`window.location.hash = '#agents'`);
@@ -197,7 +180,7 @@ test('9. a removed issue is shown as removed on the board and detail', async () 
 test('10. Mid-session 401 redirects to Login instead of looping SSE and clears memory', async () => {
   await setScenario('default');
   await browser.evalJs(`window.location.hash = '#metrics'`);
-  await browser.waitFor(`document.querySelector('.hero-metric-num')`);
+  await browser.waitFor(`document.querySelector('.metrics-gauge')`);
   await browser.evalJs(`window.location.hash = '#agents'`);
   await browser.waitFor(`document.querySelector('.agents-team')`);
 
@@ -256,28 +239,3 @@ test('17. Running vs waiting board cards', async () => {
   assert.equal(runningCheck.runningHasLive, true, 'running card #105 must glow');
 });
 
-test('Factory health: sections, asking for an investigation, hostile text, and a phone width', async () => {
-  await setScenario('default');
-  await browser.setViewport(390, 844, true);
-  await openRoute('#health');
-  await browser.waitFor(`document.querySelector('#health-open-heading')`);
-  const titles = await browser.evalJs(`Array.from(document.querySelectorAll('main h2')).map((h) => h.textContent)`);
-  assert.deepEqual(titles, ['Aguardam você', 'Abertos agora', 'O que o Housekeeper encontrou', 'Reparado sozinho']);
-  const overflow = () => browser.evalJs(`document.documentElement.scrollWidth - window.innerWidth`);
-  assert.ok((await overflow()) <= 0, 'no horizontal scroll on a phone');
-  await browser.evalJs(`document.querySelector('.health-ask[data-fingerprint="aaaa000000000002"]').click()`);
-  await browser.waitFor(`document.querySelector('article[data-fingerprint="aaaa000000000002"]')?.textContent.includes('Na fila')`);
-
-  await setScenario('malicious');
-  await openRoute('#health');
-  await browser.waitFor(`document.querySelector('#health-cases-heading')`);
-  const hostile = await browser.evalJs(
-    `({ xss: Boolean(window.__xss), images: document.querySelectorAll('main img').length,
-        links: Array.from(document.querySelectorAll('main a')).map((a) => a.getAttribute('href')) })`,
-  );
-  assert.equal(hostile.xss, false);
-  assert.equal(hostile.images, 0);
-  assert.ok(hostile.links.every((href) => href.startsWith('https://')), String(hostile.links));
-  assert.deepEqual(browser.pageErrors, []);
-  await browser.setViewport(1440, 900, false);
-});

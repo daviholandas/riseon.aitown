@@ -1,4 +1,7 @@
 import { agents } from './pt-BR-agents';
+import { metrics } from './pt-BR-metrics';
+import { dialogs } from './pt-BR-dialogs';
+import { health } from './pt-BR-health';
 import { projects } from './pt-BR-projects';
 import { task } from './pt-BR-task';
 import { taskActions } from './pt-BR-task-actions';
@@ -8,6 +11,9 @@ import { taskTeam } from './pt-BR-task-team';
 // Visible texts of the React components. An English catalog must have the same keys.
 export const ptBR = {
   ...agents,
+  ...metrics,
+  ...health,
+  ...dialogs,
   ...projects,
   ...task,
   ...taskRuns,

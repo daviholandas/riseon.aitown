@@ -798,10 +798,6 @@ export function formatPercent(val) {
   return formatNullable(val, (n) => `${Number(n).toLocaleString('pt-BR', { maximumFractionDigits: 1 })}%`);
 }
 
-export function formatHours(val) {
-  return formatNullable(val, (n) => `${Number(n).toLocaleString('pt-BR', { maximumFractionDigits: 1 })} h`);
-}
-
 // formatSpan reads a duration given in hours: "47 min", "2 h 30 min", "3 d 4 h".
 export function formatSpan(hours) {
   return formatNullable(hours, (h) => {
@@ -848,21 +844,6 @@ export function formatTime(iso) {
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return NO_DATA;
   return d.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
-}
-
-export function formatRelative(iso, nowMs = Date.now()) {
-  if (!iso) return NO_DATA;
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return NO_DATA;
-  const diffSec = Math.round((nowMs - d.getTime()) / 1000);
-  if (diffSec < 0) return formatDateTime(iso);
-  if (diffSec < 60) return 'agora';
-  const mins = Math.floor(diffSec / 60);
-  if (mins < 60) return `há ${mins} min`;
-  const hrs = Math.floor(mins / 60);
-  if (hrs < 24) return `há ${hrs} h`;
-  const days = Math.floor(hrs / 24);
-  return `há ${days} d`;
 }
 
 /**
@@ -1096,10 +1077,6 @@ export function problemReason({ item, run }) {
   return explainFailure({ item, run }).why;
 }
 
-export function guidanceForProblem({ item, run, trace }) {
-  return explainFailure({ item, run, trace }).next;
-}
-
 export function buildRunReportText({ item, run, trace }) {
   const lines = [];
   const summary = summarizeTrace(trace, run);
@@ -1163,4 +1140,11 @@ export function buildRunReportText({ item, run, trace }) {
   }
 
   return lines.join('\n');
+}
+
+// The agent said that it finished, and GitHub says that the checks fail.
+export function hasClaimConflict(item) {
+  if (!item || !item.run || !item.run.summary) return false;
+  if (!item.pr) return false;
+  return item.pr.checks === 'failing';
 }

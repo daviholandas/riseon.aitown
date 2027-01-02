@@ -1,6 +1,4 @@
-// Safe SVG icon builder using DOM APIs only (no innerHTML, strict CSP compliant).
-
-const SVG_NS = 'http://www.w3.org/2000/svg';
+// The paths of the icons, drawn by src/ui/Icon.tsx.
 
 export const PATHS = {
   menu: ['M4 7h16', 'M4 12h16', 'M4 17h16'],
@@ -25,9 +23,7 @@ export const PATHS = {
   external: ['M14 4h6v6', 'M10 14L20 4', 'M19 13v6a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1h6'],
   back: ['M19 12H5', 'M11 6l-6 6 6 6'],
   move: ['M7 8l-4 4 4 4', 'M17 8l4 4-4 4', 'M3 12h18'],
-  lock: ['M7 11V8a5 5 0 0 1 10 0v3', 'M5 11h14v9H5z'],
   shield: ['M12 3l7 3v5c0 4.5-3 7.7-7 9-4-1.3-7-4.5-7-9V6l7-3z'],
-  pr: ['M6 6a2 2 0 1 0 0 .01', 'M18 18a2 2 0 1 0 0 .01', 'M6 18a2 2 0 1 0 0 .01', 'M6 8v8', 'M18 16v-5a4 4 0 0 0-4-4h-3', 'M13 5l-2 2 2 2'],
   clock: ['M12 4a8 8 0 1 0 0 16 8 8 0 0 0 0-16z', 'M12 8v4l3 2'],
   server: ['M4 5h16v6H4z', 'M4 13h16v6H4z', 'M7.5 8h.01', 'M7.5 16h.01'],
   bot: ['M12 3v3', 'M5 8h14v10H5z', 'M9 12h.01', 'M15 12h.01', 'M9 15.5h6'],
@@ -37,7 +33,6 @@ export const PATHS = {
   merge: ['M6 4v6a4 4 0 0 0 4 4h8', 'M15 11l3 3-3 3', 'M6 20v-4'],
   close: ['M6 6l12 12', 'M18 6l-12 12'],
   filter: ['M4 6h16', 'M7 12h10', 'M10 18h4'],
-  spark: ['M12 3l2.2 6.8L21 12l-6.8 2.2L12 21l-2.2-6.8L3 12l6.8-2.2z'],
   chevronDown: ['M6 9l6 6 6-6'],
   chevronRight: ['M9 6l6 6-6 6'],
   terminal: ['M4 5h16v14H4z', 'M8 10l3 2.5L8 15', 'M13 15h3'],
@@ -52,17 +47,3 @@ export const PATHS = {
   trash: ['M3 6h18', 'M8 6V4h8v2', 'M6 6l1 14h10l1-14'],
   archive: ['M3 4h18v4H3z', 'M5 8v12h14V8', 'M10 12h4'],
 };
-
-export function icon(name, className = 'icon') {
-  const svg = document.createElementNS(SVG_NS, 'svg');
-  svg.setAttribute('viewBox', '0 0 24 24');
-  svg.setAttribute('class', className);
-  svg.setAttribute('aria-hidden', 'true');
-  const paths = PATHS[name] || PATHS.spark;
-  for (const d of paths) {
-    const p = document.createElementNS(SVG_NS, 'path');
-    p.setAttribute('d', d);
-    svg.appendChild(p);
-  }
-  return svg;
-}

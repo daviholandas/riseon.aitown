@@ -11,7 +11,7 @@ The project is open source and is moving to a richer visual identity (**Acid Fou
 ## Decision
 
 - The dashboard uses **React 19**, **TypeScript** and **Vite**, with new code in `web/dashboard/src/`. The build outputs static files to `web/dashboard/dist/`, which is served by the dispatcher with gzip compression (`internal/dispatch/static.go`).
-- Existing screens stay in `web/dashboard/js/` and mount through a small bridge (`src/bridge/LegacyView.tsx`) so the main branch stays releasable while screens are migrated one by one. The bridge and `js/app/` are removed once the last screen becomes a React component.
+- The screens moved one by one, with a small bridge that mounted the former ones, so that the main branch stayed releasable. The last screen moved with #170, and the bridge, the DOM views and the former stylesheet are gone. `web/dashboard/js/` keeps what has no screen: the API client, the state, the actions, the live updates and the texts of the server values. It builds no DOM, except the safe Markdown renderer.
 - The strict Content-Security-Policy of the dispatcher does not change: no inline scripts or styles, no `style` prop in JSX, no `dangerouslySetInnerHTML`, no CDN requests and no `data:` URLs (`assetsInlineLimit: 0`).
 - Fonts are self-hosted through `@fontsource` (Space Grotesk 600/700, Plus Jakarta Sans 400/500/600 and JetBrains Mono 500/600; `latin` and `latin-ext` subsets only).
 - Visible strings of new components live in `src/i18n/pt-BR.ts` behind a small typed `t()` helper, ready for a second language catalog without adding an i18n library.
@@ -41,4 +41,4 @@ Moving from zero dependencies to an npm build introduces supply-chain and build-
 
 - Contributors running `make dashboard-test` need Node (version pinned in `.mise.toml`) and Chromium/Chrome; the Makefile runs `npm ci --ignore-scripts` only when `package.json` or `package-lock.json` changes.
 - The dispatcher serves hashed build assets with immutable caching and revalidates `index.html` and `manifest.webmanifest`. Pre-compressed formats (`woff2`, `png`) are never gzipped, and `/api` and `/api/v1/stream` are never compressed or buffered.
-- The initial bundle is larger than the old plain-JS files (462 kB raw / 137 kB gzipped including React and the legacy views). Migrating the remaining screens and splitting routes later will shrink the code loaded on first view.
+- The bundle is larger than the old plain-JS files: 571 kB raw / 164 kB gzipped with every screen. Splitting it by route would shrink the code loaded on the first view, and it is not done yet.

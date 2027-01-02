@@ -1,4 +1,4 @@
-// What the React shell uses of the DOM app. It is deleted together with the bridge.
+// What the React components use of the state, the actions and the texts in js/.
 
 export {
   AWAITING_OWNER_MERGE_CHIP,
@@ -65,15 +65,16 @@ export {
   stageLabel,
   typeLabel,
   workStatusMeta,
+  hasClaimConflict,
 } from '../format.js';
 export { PATHS as iconPaths } from '../icons.js';
 export { itemKey, state, toggleTheme, traceKey } from '../state.js';
-export { hasClaimConflict, copyPlainText, showToast, announce } from '../ui.js';
+export { copyPlainText } from './clipboard.js';
+export { announce, showToast } from './notices.js';
 export { renderSafeMarkdown } from '../markdown.js';
 export { api, ApiError } from '../api.js';
 export { actions } from './actions/index.js';
 export { boot, signedIn } from './controller.js';
-export { renderLegacyView } from './legacy-view.js';
 export { attachView } from './render.js';
 export { subscribeStatus } from './status.js';
 

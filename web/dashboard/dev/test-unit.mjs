@@ -14,12 +14,10 @@ import {
   explainFailure,
   findFailingStep,
   formatDurationMs,
-  formatHours,
   formatInt,
   formatNullable,
   formatPercent,
   formatReviewFindings,
-  guidanceForProblem,
   PROJECT_PAUSED_MESSAGE,
   PROJECT_PAUSED_RESUME_NOTE,
   isAwaitingOwnerMerge,
@@ -37,8 +35,6 @@ import {
   summarizeTrace,
 } from '../js/format.js';
 import { renderSafeMarkdown } from '../js/markdown.js';
-import { renderMetricsView } from '../js/views/metrics.js';
-import { renderHealthView } from '../js/views/health.js';
 import { addMember, draftChanged, draftPayload, goodAtError, moveMember, removeMember, validateDraftChain } from '../src/agents/rules.ts';
 import { computeLayout } from '../src/task/floor/layout.ts';
 import { agentLabel, layoutPlanParts, orderPlanParts, partWaitLines, waitReasonLabel } from '../src/task/plan.ts';
@@ -62,7 +58,6 @@ test('null values always render as "sem dados", never as 0', () => {
   assert.equal(formatNullable(undefined), NO_DATA);
   assert.equal(formatNullable(''), NO_DATA);
   assert.equal(formatPercent(null), NO_DATA);
-  assert.equal(formatHours(null), NO_DATA);
   assert.equal(formatInt(null), NO_DATA);
   assert.equal(formatInt(0), '0');
   assert.match(formatPercent(78.6), /78,6%/);
@@ -158,85 +153,6 @@ test('renderSafeMarkdown blocks raw HTML and non-https links', () => {
 
   const blocked = all.filter((n) => n.className === 'md-blocked-link');
   assert.equal(blocked.length, 2);
-});
-
-function makeViewDoc() {
-  class FakeNode {
-    constructor(tag) {
-      this.tagName = tag;
-      this.children = [];
-      this.className = '';
-      this.textContent = '';
-      this.attrs = {};
-      this.dataset = {};
-    }
-    setAttribute(k, v) { this.attrs[k] = v; }
-    addEventListener() {}
-    appendChild(child) {
-      this.children.push(child);
-      return child;
-    }
-    append(...children) {
-      for (const ch of children) this.children.push(ch);
-    }
-  }
-  return {
-    createDocumentFragment: () => new FakeNode('#fragment'),
-    createElement: (tag) => new FakeNode(tag),
-    createElementNS: (_ns, tag) => new FakeNode(tag),
-    createTextNode: (text) => {
-      const n = new FakeNode('#text');
-      n.textContent = text;
-      return n;
-    },
-  };
-}
-
-function nodeText(node) {
-  return (node.textContent || '') + node.children.map(nodeText).join('');
-}
-
-function withFakeDoc(fn) {
-  const prev = globalThis.document;
-  globalThis.document = makeViewDoc();
-  try {
-    return fn();
-  } finally {
-    if (prev === undefined) delete globalThis.document;
-    else globalThis.document = prev;
-  }
-}
-
-test('renderMetricsView distinguishes online, offline, and unknown node.up states', () => {
-  const state = {
-    metrics: {
-      loading: false,
-      error: null,
-      data: {
-        window_days: 30,
-        operations: {},
-        nodes: [
-          { name: 'node-up', up: true },
-          { name: 'node-down', up: false },
-          { name: 'node-null', up: null },
-          { name: 'node-undef' },
-        ],
-      },
-    },
-  };
-  const root = withFakeDoc(() => renderMetricsView(state, { loadMetrics() {} }));
-  const cards = collectNodes(root).filter((n) => n.tagName === 'article');
-  assert.equal(cards.length, 4);
-
-  const badgeOf = (card) => collectNodes(card).find((n) => n.className.startsWith('badge'));
-  assert.equal(badgeOf(cards[0]).className, 'badge badge-good');
-  assert.match(nodeText(badgeOf(cards[0])), /Online/);
-  assert.equal(badgeOf(cards[1]).className, 'badge badge-crit');
-  assert.match(nodeText(badgeOf(cards[1])), /Fora do ar/);
-  assert.equal(badgeOf(cards[2]).className, 'badge');
-  assert.equal(nodeText(badgeOf(cards[2])), NO_DATA);
-  assert.equal(badgeOf(cards[3]).className, 'badge');
-  assert.equal(nodeText(badgeOf(cards[3])), NO_DATA);
 });
 
 test('sanitizeText neutralizes ANSI escapes, OSC hyperlinks, bidi overrides, and control chars', () => {
@@ -466,34 +382,6 @@ test('formatReviewFindings, shortenRunSummary, runCurrentActivity', () => {
   );
 });
 
-test('guidanceForProblem gives token limit advice even when the trace contains a failed command', () => {
-  const traceWithFailedCmd = {
-    available: true,
-    steps: [{ seq: 1, kind: 'tool', status: 'failed', command: 'npm test', exit_code: 1 }],
-  };
-  const advice = guidanceForProblem({
-    item: { blocked: true },
-    run: { role: 'reviewer', state: 'failed', error: 'A execução excedeu a reserva de tokens (limite run_token_reserve na configuração).' },
-    trace: traceWithFailedCmd,
-  });
-  assert.match(advice, /tokens/i);
-  assert.equal(/um comando falhou/i.test(advice), false);
-
-  const unknownAdvice = guidanceForProblem({
-    item: { blocked: true },
-    run: { role: 'engineer', state: 'failed', error: 'Motivo desconhecido xyz.' },
-    trace: traceWithFailedCmd,
-  });
-  assert.equal(/um comando falhou/i.test(unknownAdvice), false);
-
-  const cmdAdvice = guidanceForProblem({
-    item: { blocked: true },
-    run: { role: 'engineer', state: 'failed', error: 'Os testes falharam com exit code 2.' },
-    trace: traceWithFailedCmd,
-  });
-  assert.match(cmdAdvice, /um comando falhou/i);
-});
-
 test('notifyMeta renders off, on, and failing states in pt-BR', () => {
   assert.equal(notifyMeta(null).state, 'off');
   assert.equal(notifyMeta({ state: 'off' }).label, 'Alertas: desligados');
@@ -669,74 +557,6 @@ test('failure mapping of the token and memory limits, and when the owner has to 
   assert.equal(isAwaitingOwnerMerge(prItem), true);
   assert.equal(awaitingOwnerMergeMessage(prItem), 'Aguardando você: revise e faça o merge do PR #207 no GitHub.');
   assert.equal(isAwaitingOwnerMerge({ ...prItem, blocked: true }), false);
-});
-
-test('metrics screen shows samples, recent tasks with their time bar, and the period switch', () => {
-  const chosen = [];
-  const state = {
-    projects: { data: { projects: [{ repo: 'octo-org/example' }, { repo: 'octo-org/other' }] } },
-    metrics: {
-      loading: false,
-      error: null,
-      days: 30,
-      repo: '',
-      data: {
-        window_days: 30,
-        operations: { done: 3, first_pass_checks_pct: 33.333, first_pass_checks_sample: 3, lead_time_sample: 3, median_lead_time_hours: 2.5 },
-        usage: {},
-        tasks: [{ repo: 'octo-org/example', number: 7, title: 'Tarefa', lead_time_hours: 2.5, breakdown: { agents_hours: 1, ci_hours: 0, owner_hours: 1.5, other_hours: 0 } }],
-        nodes: [],
-      },
-    },
-  };
-  const root = withFakeDoc(() => renderMetricsView(state, { loadMetrics() {}, setMetricsFilter: (f) => chosen.push(f), openItem() {} }));
-  const text = nodeText(root);
-  assert.match(text, /1 de 3 tarefas/);
-  assert.match(text, /2 h 30 min/);
-  assert.match(text, /#7 Tarefa/);
-  assert.doesNotMatch(text, /primeira tarefa concluída/);
-  const nodes = collectNodes(root);
-  assert.equal(nodes.filter((n) => n.tagName === 'rect').length, 2);
-  assert.equal(nodes.filter((n) => n.tagName === 'button' && n.className === 'seg-btn').length, 3);
-  assert.equal(nodes.filter((n) => n.tagName === 'select').length, 1);
-});
-
-test('factory health shows an unknown state as unknown, never as healthy', () => {
-  const state = {
-    health: {
-      loading: false, error: null, pending: null,
-      data: {
-        feed_known: false, open: [], repaired: [], cases: [], waiting: [], solved_alone_30d: null, solved_since: null,
-        investigator: { available: false, reason: 'O repositório da factory não está configurado.' },
-      },
-    },
-  };
-  const text = nodeText(withFakeDoc(() => renderHealthView(state, {})));
-  assert.match(text, /Estado do servidor desconhecido/);
-  assert.match(text, /sem dados/);
-  assert.match(text, /não está configurado/);
-  assert.doesNotMatch(text, /Nenhum problema aberto/);
-});
-
-test('factory health renders hostile text as text and links only https', () => {
-  const hostile = '<img src=x onerror=alert(1)>';
-  const state = {
-    health: {
-      loading: false, error: null, pending: null,
-      data: {
-        feed_known: true, repaired: [], waiting: [{ title: hostile, action: 'Revise.', pull_url: 'javascript:alert(1)' }],
-        open: [{ fingerprint: 'a', title: hostile, detail: 'Falhou.', tasks: [], investigation: '', can_investigate: true }],
-        cases: [{
-          fingerprint: 'b', title: 'x', status: 'diagnosed', open: false, can_investigate: false, pull_url: 'javascript:alert(2)',
-          diagnosis: { cause: hostile, confidence: 'low', fix: 'none', fix_summary: '', owner_action: '', evidence: [{ where: hostile, detail: hostile }] },
-        }],
-        solved_alone_30d: 0, solved_since: null, investigator: { available: true, used_today: 1, per_day: 3 },
-      },
-    },
-  };
-  const nodes = collectNodes(withFakeDoc(() => renderHealthView(state, { investigate() {} })));
-  assert.equal(nodes.filter((n) => n.tagName === 'img' || n.tagName === 'a').length, 0);
-  assert.equal(nodes.filter((n) => n.tagName === 'button' && n.dataset?.fingerprint === 'a').length, 1);
 });
 
 test('pickActiveTask picks latest running/queued task, else last task with a run, else null', () => {

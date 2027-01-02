@@ -338,7 +338,7 @@ function RunTraceBody({ task, run }: { task: TaskDetail; run: Run }) {
   if (traceEntry.error && !traceEntry.data) {
     return (
       <div className="run-trace-body">
-        <div className="run-inline-note run-note-crit state-error" role="alert">
+        <div className="run-inline-note run-note-crit" role="alert">
           <span>{sanitizeText(traceEntry.error)}</span>
           <button
             type="button"
@@ -395,7 +395,7 @@ function RunTraceBody({ task, run }: { task: TaskDetail; run: Run }) {
         <div className="seg-group" role="group" aria-label={t('runs.filterGroup')}>
           <button
             type="button"
-            className={filter === 'all' ? 'seg-opt seg-btn is-active' : 'seg-opt seg-btn'}
+            className={filter === 'all' ? 'seg-opt is-active' : 'seg-opt'}
             data-focus-key={`filter-all:${runId}`}
             aria-pressed={filter === 'all'}
             onClick={() => actions.setRunFilter(runId, 'all')}
@@ -404,7 +404,7 @@ function RunTraceBody({ task, run }: { task: TaskDetail; run: Run }) {
           </button>
           <button
             type="button"
-            className={filter === 'problems' ? 'seg-opt seg-btn is-active' : 'seg-opt seg-btn'}
+            className={filter === 'problems' ? 'seg-opt is-active' : 'seg-opt'}
             data-focus-key={`filter-problems:${runId}`}
             aria-pressed={filter === 'problems'}
             onClick={() => actions.setRunFilter(runId, 'problems')}

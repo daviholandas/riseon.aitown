@@ -1,10 +1,8 @@
-import { useEffect, useRef } from 'react';
 import {
   NO_DATA,
   actions,
   formatDateTime,
   formatNullable,
-  renderSafeMarkdown,
   safeHttpsUrl,
   sanitizeSingleLine,
   sanitizeText,
@@ -13,6 +11,7 @@ import {
 } from '../../../js/app/shell.js';
 import { t, type MessageKey } from '../../i18n';
 import { Chip } from '../../ui/parts';
+import { Markdown } from '../../ui/Markdown';
 import { stripGeneratedBlocks } from '../body';
 
 const RELATION_LABELS: Record<string, MessageKey> = {
@@ -23,18 +22,6 @@ const RELATION_LABELS: Record<string, MessageKey> = {
 export function Description({ task }: { task: TaskDetail }) {
   const cleaned = sanitizeText(stripGeneratedBlocks(task.body_markdown || ''));
   const hasBody = cleaned.trim().length > 0;
-  const mdRef = useRef<HTMLDivElement>(null);
-
-  useEffect(() => {
-    const node = mdRef.current;
-    if (!node) return;
-    if (hasBody) {
-      node.replaceChildren(renderSafeMarkdown(cleaned));
-    } else {
-      node.replaceChildren();
-    }
-  }, [cleaned, hasBody]);
-
   const related = Array.isArray(task.related) ? task.related : [];
   const boardItems = state.board.data?.items ?? [];
 
@@ -54,7 +41,7 @@ export function Description({ task }: { task: TaskDetail }) {
           <span>{t('desc.stageSince', { value: formatDateTime(task.stage_since) })}</span>
         </div>
 
-        <div ref={mdRef} className="markdown-body desc-body" hidden={!hasBody} />
+        <Markdown text={cleaned} className="desc-body" hidden={!hasBody} />
         {!hasBody && <p className="task-empty af-mono">{NO_DATA}</p>}
       </section>
 

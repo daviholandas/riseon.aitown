@@ -8,7 +8,7 @@ export function FactoryEmpty() {
         <div className="factory-empty-eyebrow">{t('factory.emptyEyebrow')}</div>
         <h1 id="factory-empty-heading">{t('factory.emptyTitle')}</h1>
         <p>{t('factory.emptyBody')}</p>
-        <button type="button" className="btn btn-secondary" onClick={() => actions.navigate('board')}>
+        <button type="button" className="af-btn" onClick={() => actions.navigate('board')}>
           {t('factory.emptyAction')}
         </button>
       </section>

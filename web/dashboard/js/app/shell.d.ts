@@ -63,6 +63,7 @@ export interface BoardItem {
   type?: string | null;
   priority?: string | null;
   sensitive?: boolean;
+  merged?: boolean;
   blocked?: boolean;
   removed?: boolean;
   closed?: unknown;
@@ -342,12 +343,24 @@ export interface BoardData {
   notifications?: unknown;
 }
 
+export interface HealthRow {
+  fingerprint: string; title: string; detail?: string; action?: string; pull_url?: string; pull_closed?: boolean;
+  since?: string; at?: string; repair_text?: string; investigation?: string; status?: string; open?: boolean;
+  failure?: string; not_published?: string; can_investigate?: boolean; tasks?: { repo: string; number: number }[];
+  diagnosis?: { confidence?: string; cause?: string; fix_summary?: string; fix?: string; owner_action?: string; evidence?: { where: string; detail: string }[] };
+}
+export interface HealthData {
+  feed_known: boolean; open?: HealthRow[]; waiting?: HealthRow[]; cases?: HealthRow[]; repaired?: HealthRow[];
+  solved_alone_30d?: number | null; solved_since?: string; investigator?: { available?: boolean; used_today?: number; per_day?: number; reason?: string };
+}
 export const state: {
+  health: { data: HealthData | null; loading: boolean; error: string | null; pending: string | null };
   auth: 'checking' | 'unauthenticated' | 'authenticated';
   theme: 'light' | 'dark';
   route: { view: View; repo: string | null; number: number | null; section?: TaskSection | null };
   sseStatus: SseStatus;
   board: { data: BoardData | null; loading: boolean; error: string | null };
+  metrics: { loading: boolean; error: string | null; data: MetricsData | null; days: number; repo: string; appliedFilter?: { days: number; repo: string } };
   projects: { data: ProjectData | null; loading: boolean; error: string | null };
   availableProjects: { data: AvailableProjectsData | null; loading: boolean; error: string | null; refreshing: boolean };
   preparations: { data: PreparationsData | null; loading: boolean; error: string | null };
@@ -391,6 +404,14 @@ export const state: {
   pendingItems: Record<string, { label: string } | undefined>;
 };
 
+export interface MetricsGroup { runs?: number | null; failed?: number | null; hours?: number | null; total?: number | null; cached_pct?: number | null; cli?: string; model?: string; provider?: string; role?: string }
+export interface MetricsData {
+  operations?: { done?: number | null; without_owner_fix_pct?: number | null; without_owner_fix_sample?: number | null; first_pass_checks_pct?: number | null; first_pass_checks_sample?: number | null; median_lead_time_hours?: number | null; median_owner_wait_hours?: number | null; lead_time_sample?: number | null; owner_interventions?: number | null; provider_switches?: number | null; deploys_failed?: number | null; stage_hours?: Record<string, number | null> };
+  usage?: MetricsGroup & { agent_hours?: number | null; failed_runs?: number | null; by_agent?: MetricsGroup[]; by_role?: MetricsGroup[]; daily?: { date: string; runs?: number | null; tokens?: number | null }[]; daily_limits?: { runs?: number | null; tokens?: number | null } };
+  tasks?: { repo: string; number: number; title: string; stage: string; lead_time_hours?: number | null; agent_hours?: number | null; owner_wait_hours?: number | null; tokens?: { total?: number | null }; corrections?: { total?: number | null }; breakdown?: Record<string, number | null> | null }[];
+  nodes?: { name?: string; up?: boolean | null; cpu_pct?: number | null; mem_pct?: number | null; disk_pct?: number | null; last_backup_at?: string | null; last_restore_test_at?: string | null }[];
+}
+
 export interface Filters {
   repo: string;
   type: string;
@@ -398,6 +419,10 @@ export interface Filters {
 }
 
 export const actions: {
+  loadMetrics(silent?: boolean): Promise<void>;
+  setMetricsFilter(filter: { days?: number; repo?: string }): Promise<void>;
+  loadHealth(silent?: boolean): Promise<void>;
+  investigate(fingerprint: string): Promise<void>;
   loadProjects(silent?: boolean): Promise<void>;
   loadAvailableProjects(silent?: boolean): Promise<void>;
   refreshAvailableProjects(): Promise<void>;
@@ -478,7 +503,10 @@ export const CLI_LABELS: Record<string, string>;
 export const AGENT_STATE_LABELS: Record<string, string>;
 export const AWAITING_OWNER_MERGE_CHIP: string;
 
-export const api: { login(password: string): Promise<unknown> };
+export const api: {
+  login(password: string): Promise<unknown>;
+  createItem(payload: { repo: string; title: string; body: string; type: string; priority: string }): Promise<{ number: number }>;
+};
 
 export class ApiError extends Error {
   status: number;
@@ -566,7 +594,6 @@ export function notifyMeta(notifications: unknown): { label: string; dot: string
 export function toggleTheme(): void;
 export function boot(): Promise<void>;
 export function signedIn(): Promise<void>;
-export function renderLegacyView(): Node;
 export function attachView(view: { root: HTMLElement; commit: () => void }): void;
 export function subscribeStatus(listener: () => void): () => void;
 

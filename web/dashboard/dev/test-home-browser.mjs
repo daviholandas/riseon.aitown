@@ -177,8 +177,8 @@ test('approve_spec shows pending status, aria-busy and disabled actions while mo
   await post('/__dev/action-control', { delayMs: 800 });
 
   await browser.evalJs(`document.querySelector('[data-focus-key="home-action-octo-org/example#101"]').click()`);
-  await browser.waitFor(`document.querySelector('#confirm-title')`);
-  await browser.evalJs(`document.querySelector('.modal-actions .btn-primary').click()`);
+  await browser.waitFor(`document.querySelector('dialog[data-dialog-kind="confirm"] .ta-dialog-title')`);
+  await browser.evalJs(`document.querySelector('dialog[data-dialog-kind="confirm"] [data-dialog-confirm]').click()`);
 
   await browser.waitFor(`document.querySelector('[data-item-key="octo-org/example#101"][aria-busy="true"]')`, 2000);
   const pendingState = await browser.evalJs(`(() => {
@@ -215,10 +215,10 @@ test('accept_history offers its own confirmation and clears the card without gen
   assert.deepEqual(card.buttons, ['Ver task', 'Aceitar histórico →']);
 
   await browser.evalJs(`Array.from(document.querySelectorAll('main article button')).find((b) => b.textContent.includes('Aceitar histórico')).click()`);
-  await browser.waitFor(`document.querySelector('#confirm-title')`);
-  const dialog = await browser.evalJs(`document.querySelector('#confirm-desc').textContent`);
+  await browser.waitFor(`document.querySelector('dialog[data-dialog-kind="confirm"] .ta-dialog-title')`);
+  const dialog = await browser.evalJs(`document.querySelector('dialog[data-dialog-kind="confirm"] .ta-dialog-body > p').textContent`);
   assert.match(dialog, /histórico atual de labels desta issue está correto/);
-  await browser.evalJs(`document.querySelector('.modal-actions .btn-primary').click()`);
+  await browser.evalJs(`document.querySelector('dialog[data-dialog-kind="confirm"] [data-dialog-confirm]').click()`);
 
   await browser.waitFor(`document.querySelectorAll('main article[data-item-key]').length === 0`, 5000);
 });

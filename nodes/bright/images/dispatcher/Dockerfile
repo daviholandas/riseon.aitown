@@ -3,7 +3,7 @@ FROM node:22.24.0-alpine3.25@sha256:83d923b3c7447fd998cbada9d918d67f64efc7375a10
 WORKDIR /dashboard
 COPY web/dashboard/package.json web/dashboard/package-lock.json ./
 RUN npm ci --ignore-scripts --no-audit --no-fund
-COPY web/dashboard/index.html web/dashboard/styles.css web/dashboard/tsconfig.json web/dashboard/vite.config.ts ./
+COPY web/dashboard/index.html web/dashboard/tsconfig.json web/dashboard/vite.config.ts ./
 COPY web/dashboard/js ./js
 COPY web/dashboard/src ./src
 COPY web/dashboard/public ./public

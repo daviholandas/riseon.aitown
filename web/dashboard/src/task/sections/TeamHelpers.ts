@@ -28,10 +28,6 @@ export function agentSpecKey(agent: AgentSpec | null | undefined): string {
   return JSON.stringify([agent.cli, agent.provider ?? '', (agent.model ?? '').toLowerCase()]);
 }
 
-export function sameAgentSpec(a: AgentSpec | null | undefined, b: AgentSpec | null | undefined): boolean {
-  return agentSpecKey(a) === agentSpecKey(b);
-}
-
 export function engineerEntries(clis: ClisData | null | undefined): EngineerEntry[] {
   const roles = clis?.roles;
   if (!Array.isArray(roles)) return [];

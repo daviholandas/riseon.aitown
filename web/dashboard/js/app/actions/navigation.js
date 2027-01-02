@@ -1,7 +1,7 @@
 // Routes, filters and the global commands of the shell.
 
 import { notify, state } from '../../state.js';
-import { openCreateItemDialog } from '../../views/create-modal.js';
+import { openCreateItemDialog } from '../dialogs.js';
 import {
   investigate,
   loadAgents,
@@ -14,6 +14,7 @@ import {
   loadMetrics,
   loadModels,
   loadPreparations,
+  loadProjects,
   refreshAll,
 } from '../loaders.js';
 import { pickActiveTask } from '../active-task.js';
@@ -25,6 +26,7 @@ import { handleAuthError, logout } from '../session.js';
 
 export const navigationActions = {
   loadHealth,
+  loadProjects,
   investigate,
   navigate(view) {
     stopAllLivePolling();
@@ -108,7 +110,6 @@ export const navigationActions = {
   openCreateModal() {
     const repos = Array.from(new Set([
       ...((state.projects.data?.projects || []).map((p) => p.repo)),
-      ...((state.board.data?.items || []).map((it) => it.repo)),
     ])).sort();
     openCreateItemDialog({
       repos,
