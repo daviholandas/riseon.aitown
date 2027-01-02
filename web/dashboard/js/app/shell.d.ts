@@ -243,10 +243,44 @@ export interface ArchivedItem {
   archived_reason?: string;
 }
 
-/** The CLIs and the agents of each role. null before it is read. */
+export interface CliModelCheck { model: string; ok: boolean; checked_at?: string; error?: string }
+export interface CliView {
+  cli: string; label: string; version?: string; available: boolean; signed_in: boolean;
+  expires_at?: string; checked_at?: string; check_ok: boolean; check_error?: string;
+  eligible: boolean; reason?: string; renew_command?: string; renew_note?: string;
+  running: number; max_runs: number; models?: CliModelCheck[];
+}
+export interface RoleEntry { cli: string; provider: string; model: string; good_at?: string[] }
+export interface RoleEntryView extends RoleEntry { label: string; eligible: boolean; reason?: string; warning?: string }
+export interface CliOption { cli: string; label: string; providers: string[] }
+export interface RoleAgentsView {
+  role: string; label: string; version: number; customized: boolean; changed_at?: string | null;
+  entries: RoleEntryView[]; default: RoleEntry[]; options: CliOption[]; review_warning?: string;
+}
 export interface ClisData {
-  enabled: boolean;
-  roles?: { role: string; label: string; entries: (AgentSpec & { label: string; eligible: boolean; reason?: string })[] }[];
+  enabled: boolean; clis?: CliView[]; roles?: RoleAgentsView[];
+  limits?: { agent_changes?: number | null; task_tokens?: number | null }; warning?: string;
+}
+export interface AgentActivity {
+  role: string; state: string; item?: { repo: string; number: number; title?: string } | null;
+  cli?: string | null; provider?: string | null; model?: string | null; since?: string | null;
+}
+export interface ModelEntry { provider: string; model: string }
+export interface ModelRole {
+  role: string; label: string; allowed_providers: string[]; current: ModelEntry[]; default: ModelEntry[];
+  version: number; customized: boolean; changed_at?: string | null; active_run?: boolean;
+}
+export interface CatalogProvider {
+  provider: string; label: string; ok: boolean; error?: string; fetched_at?: string;
+  models: { id: string; name?: string }[];
+}
+export interface ModelsData {
+  warning?: string; slot_busy?: boolean; kilo_allowed_owners?: string[]; roles?: ModelRole[];
+  catalog?: { fetched_at?: string; cached?: boolean; providers?: CatalogProvider[] };
+}
+export interface AgentTestResult {
+  cli?: string; provider?: string; model?: string; status: string; label?: string;
+  message?: string; latency_ms?: number; retry_at?: string;
 }
 
 export interface Project {
@@ -345,7 +379,9 @@ export const state: {
     };
   };
   runTraces: Record<string, { loading: boolean; error: string | null; data: Trace | null } | undefined>;
-  clis: { data: ClisData | null };
+  clis: { data: ClisData | null; loading: boolean; error: string | null };
+  agents: { data: { agents: AgentActivity[] } | null; loading: boolean; error: string | null };
+  models: { data: ModelsData | null; loading: boolean; error: string | null; refreshing: boolean };
   archive: { data: { items: ArchivedItem[]; nextBefore: string } | null; loading: boolean; error: string | null };
   filters: Filters;
   /** The stage that the board shows. */
@@ -380,6 +416,17 @@ export const actions: {
   resumeProject(repo: string): Promise<unknown>;
   disconnectProject(repo: string): Promise<unknown>;
   navigate(view: View): void;
+  loadAgents(silent?: boolean): Promise<void>;
+  loadModels(silent?: boolean): Promise<void>;
+  loadCLIs(silent?: boolean): Promise<void>;
+  refreshModelsCatalog(): Promise<void>;
+  roleAgents(role: string): RoleAgentsView | null;
+  saveRoleAgents(role: string, entries: RoleEntry[], version: number): Promise<ClisData>;
+  resetRoleAgents(role: string, version: number): Promise<ClisData>;
+  testRoleAgent(role: string, entry: RoleEntry): Promise<AgentTestResult>;
+  testRoleModels(role: string, entries: ModelEntry[]): Promise<{ results?: AgentTestResult[]; all_ok?: boolean; tested_at?: string }>;
+  saveRoleModels(role: string, entries: ModelEntry[], version: number): Promise<ModelsData>;
+  resetRoleModels(role: string, version: number): Promise<ModelsData>;
   openFactory(): void;
   openCreateModal(): void;
   refreshAll(silent: boolean): Promise<void>;
@@ -428,6 +475,7 @@ export const TYPES: { id: string; label: string }[];
 export const PRIORITIES: { id: string; label: string }[];
 export const OWNER_ACTION_LABELS: Record<string, string>;
 export const CLI_LABELS: Record<string, string>;
+export const AGENT_STATE_LABELS: Record<string, string>;
 export const AWAITING_OWNER_MERGE_CHIP: string;
 
 export const api: { login(password: string): Promise<unknown> };
@@ -525,3 +573,8 @@ export function subscribeStatus(listener: () => void): () => void;
 export const CHECK_LABELS: Record<string, string>;
 export const REVIEW_LABELS: Record<string, string>;
 export function syncLivePolling(): void;
+
+export function copyPlainText(text: string): Promise<boolean>;
+export function showToast(message: string, tone?: 'info' | 'good' | 'warn' | 'error'): void;
+export function announce(message: string): void;
+export function handleAuthError(error: unknown): boolean;

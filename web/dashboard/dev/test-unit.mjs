@@ -39,7 +39,7 @@ import {
 import { renderSafeMarkdown } from '../js/markdown.js';
 import { renderMetricsView } from '../js/views/metrics.js';
 import { renderHealthView } from '../js/views/health.js';
-import { validateDraftChain } from '../js/views/agents.js';
+import { addMember, draftChanged, draftPayload, goodAtError, moveMember, removeMember, validateDraftChain } from '../src/agents/rules.ts';
 import { computeLayout } from '../src/task/floor/layout.ts';
 import { agentLabel, layoutPlanParts, orderPlanParts, partWaitLines, waitReasonLabel } from '../src/task/plan.ts';
 import { PART_STATE_ICONS, sumPartBudgets } from '../src/task/sections/TeamHelpers.ts';
@@ -753,4 +753,21 @@ test('pickActiveTask picks latest running/queued task, else last task with a run
   assert.equal(pickActiveTask([pastNew, activeOld]).number, 3);
   assert.equal(pickActiveTask([pastNew, activeOld, activeNew]).number, 4);
   assert.equal(pickActiveTask([{ repo: 'octo/a', number: 9, run: null }, pastOld]).number, 1);
+});
+
+test('team draft operations preserve order and explicit specialties', () => {
+  const original = [{ cli: 'codex', provider: 'openai', model: 'gpt', good_at: ['APIs'] }];
+  const entries = [{ ...original[0], id: 1, goodAtText: 'APIs' }];
+  assert.equal(draftChanged(entries, original), false);
+  const added = addMember(entries, { id: 2, cli: 'pi', provider: 'zai', model: 'glm', goodAtText: '' });
+  assert.deepEqual(moveMember(added, 0, 1).map(entry => entry.id), [2, 1]);
+  assert.deepEqual(removeMember(added, 0).map(entry => entry.id), [2]);
+  assert.equal(removeMember(entries, 0), entries);
+  assert.equal(addMember([...entries, ...entries, ...entries, ...entries], entries[0]).length, 4);
+  assert.deepEqual(draftPayload(added)[1].good_at, []);
+  assert.equal(draftChanged(added, original), true);
+  assert.equal(goodAtError(draftPayload(added)), '');
+  assert.match(goodAtError([{ ...original[0], good_at: ['api', 'API'] }]), /repita/);
+  assert.match(goodAtError([{ ...original[0], good_at: ['<img>'] }]), /apenas letras/);
+  assert.match(goodAtError([{ ...original[0], good_at: Array(6).fill('a') }]), /máximo/);
 });
