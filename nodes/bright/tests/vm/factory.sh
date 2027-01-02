@@ -431,10 +431,10 @@ for cli in claude codex pi; do
   [[ $(docker inspect -f '{{.HostConfig.Memory}}' "aitown-agent-$cli") == $((mb * 1024 * 1024)) ]]
 done
 # The runtime: no network, no docker.sock, no login volume; the broker socket, its API, its state, the digest
-# lookup socket and one host socket per enabled CLI.
+# lookup socket, the GitHub read socket and one host socket per enabled CLI.
 [[ $(docker inspect -f '{{.HostConfig.NetworkMode}}' aitown-agent-runtime) == none ]]
 mounts=$(docker inspect -f '{{range .Mounts}}{{.Destination}}{{"\n"}}{{end}}' aitown-agent-runtime)
-for want in /run/sandbox-broker /run/agent-runtime /var/lib/aitown/agent-runtime /run/aitown-digest \
+for want in /run/sandbox-broker /run/agent-runtime /var/lib/aitown/agent-runtime /run/aitown-digest /run/aitown-github \
   /run/agents/claude /run/agents/codex /run/agents/pi; do
   grep -qx -- "$want" <<<"$mounts" || { echo "FAIL: agent-runtime lacks mount $want"; exit 1; }
 done

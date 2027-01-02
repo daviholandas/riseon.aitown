@@ -243,8 +243,8 @@ func TestReviewerWorkspaceHasNoWritableVolumeAlias(t *testing.T) {
 	}
 	spec := rt.created[0]
 	mounts := dockerMounts(spec.Mounts)
-	if len(mounts) != 3 || mounts[0]["Target"] != "/workspaces/review" {
-		t.Fatalf("expected workspace, toolchains and disk cache, got %v", mounts)
+	if len(mounts) != 4 || mounts[0]["Target"] != "/workspaces/review" {
+		t.Fatalf("expected workspace, toolchains, disk cache and home, got %v", mounts)
 	}
 	if mounts[0]["ReadOnly"] != true || mounts[1]["ReadOnly"] != true {
 		t.Fatalf("workspace and toolchains must stay read-only: %v", mounts)
@@ -253,6 +253,10 @@ func TestReviewerWorkspaceHasNoWritableVolumeAlias(t *testing.T) {
 	cacheVO := cacheMount["VolumeOptions"].(map[string]any)
 	if cacheMount["Target"] != CacheDir || cacheMount["ReadOnly"] != false || cacheVO["Subpath"] != ReadOnlyCacheRoot+"/review" {
 		t.Fatalf("expected per-run disk cache outside read-only workspace, got %v", cacheMount)
+	}
+	homeVO := mounts[3]["VolumeOptions"].(map[string]any)
+	if mounts[3]["Target"] != HomeDir || mounts[3]["ReadOnly"] != false || homeVO["Subpath"] != ReadOnlyCacheRoot+"/review/home" {
+		t.Fatalf("expected the home inside the per-run disk cache, got %v", mounts[3])
 	}
 	if _, hasTmpfs := spec.Tmpfs[CacheDir]; hasTmpfs {
 		t.Fatalf("read-only cache must use disk, not tmpfs: %v", spec.Tmpfs)
@@ -293,7 +297,7 @@ func TestReadOnlyCacheOrphanCleanupAndSizeLimit(t *testing.T) {
 	p.WorkspacesRoot = t.TempDir()
 	p.MaxConcurrent = 2
 	p.MaxTotalMemoryBytes = 2 * p.MaxMemoryBytes
-	p.MaxReadOnlyCacheBytes = 1024
+	p.MaxDiskBytes = 1024
 	srv := NewServer(p, rt)
 
 	// Create two read-only sandboxes.
@@ -327,7 +331,7 @@ func TestReadOnlyCacheOrphanCleanupAndSizeLimit(t *testing.T) {
 	if err := os.WriteFile(overFile, make([]byte, 4096), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if stopped := srv.EnforceCacheLimits(context.Background()); stopped != 1 {
+	if stopped := srv.EnforceDiskLimit(context.Background()); stopped != 1 {
 		t.Fatalf("expected 1 sandbox stopped for cache limit, got %d", stopped)
 	}
 	if _, err := os.Lstat(filepath.Join(p.WorkspacesRoot, ReadOnlyCacheRoot, "ro_over")); !os.IsNotExist(err) {
@@ -343,6 +347,50 @@ func TestReadOnlyCacheOrphanCleanupAndSizeLimit(t *testing.T) {
 	}
 }
 
+// A sandbox that may write has the same limit: what it stops is the sandbox, and the project stays for the next run.
+func TestDiskLimitOfAWritableSandbox(t *testing.T) {
+	rt := newFakeRuntime()
+	p := DefaultPolicy()
+	p.WorkspacesRoot = t.TempDir()
+	p.MaxConcurrent = 2
+	p.MaxTotalMemoryBytes = 2 * p.MaxMemoryBytes
+	p.MaxDiskBytes = 1024
+	srv := NewServer(p, rt)
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+	over, small := createSandbox(t, ts, "rw_over"), createSandbox(t, ts, "rw_small")
+	project := filepath.Join(p.WorkspacesRoot, "rw_over", "repo")
+	if err := os.MkdirAll(project, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	// The project itself is not part of the limit.
+	if err := os.WriteFile(filepath.Join(project, "main.go"), make([]byte, 8192), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if stopped := srv.EnforceDiskLimit(context.Background()); stopped != 0 {
+		t.Fatalf("nothing is over the limit, stopped %d", stopped)
+	}
+	if err := os.WriteFile(filepath.Join(p.WorkspacesRoot, "rw_over", ".aitown-cache", "home", "bundle"), make([]byte, 8192), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if stopped := srv.EnforceDiskLimit(context.Background()); stopped != 1 {
+		t.Fatalf("expected one sandbox stopped for the disk limit, got %d", stopped)
+	}
+	if _, err := os.Stat(filepath.Join(project, "main.go")); err != nil {
+		t.Fatalf("the project must stay: %v", err)
+	}
+	if _, err := os.Lstat(filepath.Join(p.WorkspacesRoot, "rw_over", ".aitown-cache")); !os.IsNotExist(err) {
+		t.Fatalf("the cache must go: %v", err)
+	}
+	code, body := doReq(t, http.MethodPost, ts.URL+"/v1/sandboxes/"+over+"/exec", ExecRequest{Command: []string{"true"}})
+	if code != http.StatusGone || !strings.Contains(string(body), `"code":"out_of_disk"`) {
+		t.Fatalf("the run must learn why its sandbox ended: %d %s", code, body)
+	}
+	if info, err := rt.Inspect(context.Background(), small); err != nil || !sandboxActive(info.State) {
+		t.Fatalf("the other sandbox must go on: %+v %v", info, err)
+	}
+}
+
 func TestReadOnlyCachePermissionErrorsAndReadOnlyTreeCleanup(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("must run as non-root to verify permission semantics")
@@ -352,10 +400,10 @@ func TestReadOnlyCachePermissionErrorsAndReadOnlyTreeCleanup(t *testing.T) {
 	p.WorkspacesRoot = t.TempDir()
 	p.MaxConcurrent = 2
 	p.MaxTotalMemoryBytes = 2 * p.MaxMemoryBytes
-	p.MaxReadOnlyCacheBytes = 1024 * 1024
+	p.MaxDiskBytes = 1024 * 1024
 	srv := NewServer(p, rt)
 
-	// 1. A sandbox that chmods a cache subdirectory to 0000 cannot bypass EnforceCacheLimits.
+	// 1. A sandbox that chmods a cache subdirectory to 0000 cannot bypass EnforceDiskLimit.
 	req := httptest.NewRequest(http.MethodPost, "/v1/sandboxes",
 		strings.NewReader(`{"task_id":"ro_hidden","workspace_read_only":true}`))
 	res := httptest.NewRecorder()
@@ -373,7 +421,7 @@ func TestReadOnlyCachePermissionErrorsAndReadOnlyTreeCleanup(t *testing.T) {
 	if err := os.Chmod(hiddenDir, 0o000); err != nil {
 		t.Fatal(err)
 	}
-	if stopped := srv.EnforceCacheLimits(context.Background()); stopped != 1 {
+	if stopped := srv.EnforceDiskLimit(context.Background()); stopped != 1 {
 		t.Fatalf("expected unreadable cache to fail closed and stop sandbox, got %d", stopped)
 	}
 	if _, err := os.Lstat(filepath.Join(p.WorkspacesRoot, ReadOnlyCacheRoot, "ro_hidden")); !os.IsNotExist(err) {
@@ -677,7 +725,7 @@ func TestMountSpecIsolation(t *testing.T) {
 	for i := range spec.Mounts {
 		switch spec.Mounts[i].Source {
 		case p.WorkspacesVolume:
-			if spec.Mounts[i].Target != CacheDir {
+			if spec.Mounts[i].Target != CacheDir && spec.Mounts[i].Target != HomeDir {
 				ws = &spec.Mounts[i]
 			}
 		case p.ToolchainsVolume:
@@ -693,14 +741,24 @@ func TestMountSpecIsolation(t *testing.T) {
 	if _, ok := spec.Tmpfs[CacheDir]; ok {
 		t.Fatal("build caches must not consume worker tmpfs memory")
 	}
-	var cache *MountSpec
+	// The home has the room of the disk and allows execution: tools unpack programs there.
+	if options, ok := spec.Tmpfs[HomeDir]; ok {
+		t.Fatalf("the home must not be in the memory of the sandbox: %q", options)
+	}
+	var cache, home *MountSpec
 	for i := range spec.Mounts {
-		if spec.Mounts[i].Target == CacheDir {
+		switch spec.Mounts[i].Target {
+		case CacheDir:
 			cache = &spec.Mounts[i]
+		case HomeDir:
+			home = &spec.Mounts[i]
 		}
 	}
 	if cache == nil || cache.Type != "volume" || cache.Source != p.WorkspacesVolume || cache.Subpath != "task_a/.aitown-cache" || cache.ReadOnly {
 		t.Fatalf("cache must mount only this task's private disk directory: %+v", cache)
+	}
+	if home == nil || home.Source != p.WorkspacesVolume || home.Subpath != "task_a/.aitown-cache/home" || home.ReadOnly {
+		t.Fatalf("home must be a directory of this task's disk cache: %+v", home)
 	}
 	other, err := p.ValidateAndBuild(CreateRequest{TaskID: "task_b"})
 	if err != nil {
@@ -1227,7 +1285,7 @@ func TestTemporaryFilesGoToTheDiskCache(t *testing.T) {
 		if code != http.StatusCreated {
 			t.Fatalf("create %s: %d %s", tc.task, code, body)
 		}
-		for _, d := range []string{tc.cache, filepath.Join(tc.cache, "tmp")} {
+		for _, d := range []string{tc.cache, filepath.Join(tc.cache, "tmp"), filepath.Join(tc.cache, "home")} {
 			if fi, err := os.Stat(d); err != nil || !fi.IsDir() || fi.Mode().Perm() != 0o700 {
 				t.Errorf("%s: %s must exist as a private directory, got %v %v", tc.task, d, fi, err)
 			}

@@ -150,6 +150,7 @@ func TestAgentsComposeIsolation(t *testing.T) {
 		"/run/agent-runtime":            "agent-runtime-api",
 		"/var/lib/aitown/agent-runtime": "agent-runtime-state",
 		"/run/aitown-digest":            "agent-digest-sock",
+		"/run/aitown-github":            "dispatcher-github-sock",
 		"/run/agents/claude":            "agent-claude-sock",
 		"/run/agents/codex":             "agent-codex-sock",
 		"/run/agents/pi":                "agent-pi-sock",
@@ -187,6 +188,26 @@ func TestAgentsComposeIsolation(t *testing.T) {
 		if hasMount != want || usesVolume != want {
 			t.Errorf("%s: agent-runtime-api mount=%v volume=%v, want %v (shared only with the dispatcher)", name, hasMount, usesVolume, want)
 		}
+	}
+
+	// github_read: the dispatcher has the token and the socket, and only the two runners may ask. No container of a CLI
+	// and no gateway sees it.
+	for name, svc := range compose.Services {
+		_, mounted := agentMounts(svc)["/run/aitown-github"]
+		if want := name == "dispatcher" || name == "agent-runtime" || name == "hermes"; mounted != want {
+			t.Errorf("%s: GitHub socket mounted=%v, want %v", name, mounted, want)
+		}
+	}
+	// With Telegram the roles run in hermes-runner, which extends the base file, and the Hermes of the chat loses the
+	// socket.
+	telegram := loadCompose(t, "compose.yaml", "compose.factory.yaml", "compose.telegram.yaml", "compose.agents.yaml")
+	for name, want := range map[string]string{"dispatcher": "dispatcher-github-sock", "agent-runtime": "dispatcher-github-sock", "hermes": "tmpfs"} {
+		if got := agentMounts(telegram.Services[name])["/run/aitown-github"]; got != want {
+			t.Errorf("with Telegram %s: GitHub socket volume=%q, want %q", name, got, want)
+		}
+	}
+	if got := environmentMap(runtime.Environment)["AITOWN_AGENT_GITHUB_SOCKET"]; got != environmentMap(compose.Services["dispatcher"].Environment)["DISPATCHER_GITHUB_SOCKET"] || got == nil {
+		t.Errorf("the runtime must use the GitHub socket of the dispatcher, got %v", got)
 	}
 
 	// The read-only image digest lookup: the gateway creates the socket, the runtime connects, nothing else

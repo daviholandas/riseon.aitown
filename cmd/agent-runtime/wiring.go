@@ -39,6 +39,8 @@ func dependencies() (agentrt.Sandboxes, map[agentrt.CLI]agentrt.Connector, map[a
 		Profiles:     os.DirFS(profilesDir()),
 		// Empty leaves the image digest tool out.
 		ImageDigestSocket: os.Getenv("AITOWN_AGENT_IMAGE_DIGEST_SOCKET"),
+		// Empty leaves the GitHub tool out.
+		GitHubSocket: os.Getenv("AITOWN_AGENT_GITHUB_SOCKET"),
 	})
 	return sandboxes, connectors, hosts
 }

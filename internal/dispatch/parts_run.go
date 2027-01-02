@@ -104,7 +104,7 @@ func (s *Service) partPrompt(c card, r *record, p *planPart) (string, bool) {
 	var b strings.Builder
 	contract := getRoleSchema("engineer").contract
 	b.WriteString("Use the sandbox terminal in the checked-out repository. You do one part of a larger task; other agents do the other parts, each on its own branch, and the factory joins them. Do only your part, run mise run verify, remove temporary or generated files and leave the final tree in the checkout. Do not push or open a pull request.\n")
-	b.WriteString("The sandbox has no Docker; only package registries are reachable. Toolchains are preinstalled read-only.\n")
+	b.WriteString("The sandbox has no Docker; only package registries are reachable. Toolchains are preinstalled read-only. " + githubReadHint + "\n")
 	b.WriteString(contract + "\n")
 	if p.State == board.PartJoining {
 		b.WriteString("\nYour part is finished, and joining it into the task branch has a conflict. The checkout is the merge with the conflict markers in the files. Resolve every conflict so that both sides keep working, leave no marker behind and change nothing else.\n")

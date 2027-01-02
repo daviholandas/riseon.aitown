@@ -30,7 +30,9 @@ const (
 	EndOOM = "out_of_memory"
 	// EndExpired: the idle PID 1 `sleep TTL` ran out, or the broker removed the sandbox at its deadline.
 	EndExpired = "expired"
-	// EndRemoved: the broker or someone with Docker access stopped it (DELETE, cache limit, docker kill/stop).
+	// EndOutOfDisk: the broker stopped it because its caches, temporaries and home passed the disk limit.
+	EndOutOfDisk = "out_of_disk"
+	// EndRemoved: the broker or someone with Docker access stopped it (DELETE, docker kill/stop).
 	EndRemoved = "removed"
 	// EndUnknown: it ended in a way the broker cannot attribute.
 	EndUnknown = "unknown"
@@ -249,6 +251,10 @@ func (s *Server) awaitEnd(ctx context.Context, info ContainerInfo, poll bool) (e
 		if err == nil && !sandboxActive(current.State) {
 			return s.recordDead(ctx, current), true
 		}
+		// The broker itself stopped it, for the disk limit or its time.
+		if record, ok := s.endOf(info.ID); ok && isContainerNotFound(err) {
+			return record, true
+		}
 		if !poll || time.Now().After(deadline) {
 			return endRecord{}, false
 		}
@@ -305,6 +311,8 @@ func writeGone(w http.ResponseWriter, record endRecord) {
 	switch record.reason {
 	case EndOOM:
 		message = fmt.Sprintf("sandbox ran out of memory (limit %d MB) and was killed", record.memoryMB)
+	case EndOutOfDisk:
+		message = "sandbox used more disk than its limit for caches, temporary files and home, and was stopped"
 	case EndExpired:
 		message = "sandbox expired: its time to live elapsed"
 	case EndRemoved:
@@ -373,65 +381,93 @@ func (s *Server) CleanOrphanReadOnlyCaches(ctx context.Context) int {
 	return removed
 }
 
-// EnforceCacheLimits stops and removes any read-only sandbox whose disk cache exceeds MaxReadOnlyCacheBytes,
-// then deletes its cache directory so a runaway run affects only itself and not the host disk.
-func (s *Server) EnforceCacheLimits(ctx context.Context) int {
-	limit := s.policy.MaxReadOnlyCacheBytes
+// diskUser is the cache of one sandbox on the disk.
+type diskUser struct {
+	taskID string
+	dir    string
+	remove func() error
+}
+
+// diskUsers lists the caches to measure: every read-only one, and the one beside the project of each sandbox that
+// runs and may write.
+func (s *Server) diskUsers(ctx context.Context) []diskUser {
+	var users []diskUser
+	root := s.policy.readOnlyCacheDir()
+	if fi, err := os.Lstat(root); err == nil && fi.IsDir() {
+		entries, _ := os.ReadDir(root)
+		for _, entry := range entries {
+			if taskID := entry.Name(); entry.IsDir() && taskIDRegexp.MatchString(taskID) {
+				users = append(users, diskUser{taskID, filepath.Join(root, taskID), func() error { return s.policy.removeReadOnlyCache(taskID) }})
+			}
+		}
+	}
+	existing, err := s.runtime.List(ctx)
+	if err != nil {
+		log.Printf("disk limit: list containers failed: %v", err)
+		return users
+	}
+	for _, item := range existing {
+		if !sandboxActive(item.State) || !taskIDRegexp.MatchString(item.TaskID) {
+			continue
+		}
+		dir := filepath.Join(s.policy.WorkspacesRoot, item.TaskID, ".aitown-cache")
+		if fi, err := os.Lstat(dir); err == nil && fi.IsDir() {
+			users = append(users, diskUser{item.TaskID, dir, func() error { return fsx.RemoveTree(dir) }})
+		}
+	}
+	return users
+}
+
+// EnforceDiskLimit stops and removes any sandbox whose caches, temporaries and home use more than MaxDiskBytes, then
+// deletes them so a runaway run affects only itself and not the host disk. The project in the workspace stays.
+func (s *Server) EnforceDiskLimit(ctx context.Context) int {
+	limit := s.policy.MaxDiskBytes
 	if s.policy.WorkspacesRoot == "" || limit <= 0 {
 		return 0
 	}
-	root := s.policy.readOnlyCacheDir()
-	fi, err := os.Lstat(root)
-	if err != nil || !fi.IsDir() {
-		return 0
-	}
-	entries, err := os.ReadDir(root)
-	if err != nil {
-		return 0
-	}
 	stopped := 0
-	for _, entry := range entries {
-		taskID := entry.Name()
-		if !taskIDRegexp.MatchString(taskID) || !entry.IsDir() || entry.Type()&os.ModeSymlink != 0 {
-			continue
-		}
-		size, err := dirSizeBytes(filepath.Join(root, taskID), limit)
+	for _, user := range s.diskUsers(ctx) {
+		taskID := user.taskID
+		size, err := dirSizeBytes(user.dir, limit)
 		if err != nil {
 			if errors.Is(err, fs.ErrPermission) {
 				// Fail closed: a sandbox that chmods a cache directory to 0000 cannot hide usage.
-				log.Printf("sandbox %s: read-only cache unreadable (%v); treating as limit exceeded and stopping sandbox", taskID, err)
+				log.Printf("sandbox %s: disk cache unreadable (%v); treating as limit exceeded and stopping sandbox", taskID, err)
 			} else {
-				log.Printf("sandbox %s: read-only cache size check failed: %v", taskID, err)
+				log.Printf("sandbox %s: disk cache size check failed: %v", taskID, err)
 				continue
 			}
 		} else if size <= limit {
 			continue
 		} else {
-			log.Printf("sandbox %s: read-only cache exceeded limit (%d > %d bytes); stopping sandbox", taskID, size, limit)
+			log.Printf("sandbox %s: disk cache exceeded limit (%d > %d bytes); stopping sandbox", taskID, size, limit)
 		}
 		name := "aitown-sbx-" + taskID
 		info, err := s.runtime.Inspect(ctx, name)
 		if err != nil {
 			if !isContainerNotFound(err) {
-				log.Printf("sandbox %s: failed to inspect after cache limit overrun: %v", taskID, err)
+				log.Printf("sandbox %s: failed to inspect after disk limit overrun: %v", taskID, err)
 				continue
 			}
-			_ = s.policy.removeReadOnlyCache(taskID)
+			_ = user.remove()
 			stopped++
 			continue
 		}
-		if info.Labels[ManagedByLabel] != ManagedByValue || info.Runtime != s.policy.Runtime || info.ID == "" {
+		if !isManaged(info, s.policy.Runtime) {
 			continue
 		}
+		// Before the removal: a command that is running asks how the sandbox ended as soon as its stream breaks.
+		s.recordEnd(info.ID, endRecord{reason: EndOutOfDisk, taskID: taskID, endedAt: time.Now()})
 		if err := s.runtime.Remove(ctx, info.ID); err != nil && !isContainerNotFound(err) {
-			log.Printf("sandbox %s: failed to stop after cache limit overrun: %v", taskID, err)
+			log.Printf("sandbox %s: failed to stop after disk limit overrun: %v", taskID, err)
 			continue
 		}
-		_ = s.policy.removeReadOnlyCache(taskID)
+		if err := user.remove(); err != nil {
+			log.Printf("sandbox %s: failed to remove the disk cache: %v", taskID, err)
+		}
 		s.mu.Lock()
 		delete(s.deadlines, info.ID)
 		s.mu.Unlock()
-		s.recordEnd(info.ID, endRecord{reason: EndRemoved, taskID: taskID, endedAt: time.Now()})
 		stopped++
 	}
 	return stopped
