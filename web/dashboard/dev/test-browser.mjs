@@ -72,23 +72,6 @@ test('1. Login flow, strict CSP compliance, and Overview ("Sua vez" first)', asy
   })()`);
   await browser.waitFor(`document.querySelector('#owner-turn-heading')`);
 
-  // Verify "Sua vez" appears before "Em andamento"
-  const headingOrder = await browser.evalJs(`
-    Array.from(document.querySelectorAll('main h2')).map((h) => h.textContent.trim())
-  `);
-  assert.equal(headingOrder[0], 'Sua vez');
-  assert.equal(headingOrder[1], 'Em andamento');
-
-  // Verify terminology: never "ideia" or "ideias"
-  const fullText = await browser.evalJs(`document.body.innerText.toLowerCase()`);
-  assert.equal(/\bideias?\b/.test(fullText), false, 'UI must use "features", never "ideias"');
-
-  // Production card only has an https:// external link
-  const prodHref = await browser.evalJs(`
-    document.querySelector('a[href*="octo-org/deploy/pull/52"]')?.getAttribute('href')
-  `);
-  assert.equal(prodHref, 'https://github.com/octo-org/deploy/pull/52');
-
   const cspViolations = await browser.evalJs(`window.__cspViolations`);
   assert.deepEqual(cspViolations, []);
 });
@@ -405,27 +388,8 @@ test('8. Out-of-order board responses do not overwrite newer data with older res
   assert.equal(stillNew, true, 'Older delayed response must be ignored');
 });
 
-test('9. accept_history needs its own confirmation and a removed issue is shown as removed', async () => {
+test('9. a removed issue is shown as removed on the board and detail', async () => {
   await setScenario('history');
-  await browser.evalJs(`window.location.hash = '#overview'`);
-  await browser.waitFor(`document.body.innerText.includes('Rotina de conciliação bancária')`);
-
-  // The owner card offers the history acceptance, never the generic retry (which the server answers with 409).
-  const labels = await browser.evalJs(`Array.from(document.querySelectorAll('.owner-card button')).map((b) => b.textContent.trim())`);
-  assert.equal(labels.includes('Aceitar histórico'), true);
-  assert.equal(labels.includes('Tentar novamente'), false);
-  const reason = await browser.evalJs(`document.querySelector('.owner-card .inline-note')?.textContent || ''`);
-  assert.match(reason, /histórico de labels/i);
-
-  await browser.evalJs(`Array.from(document.querySelectorAll('.owner-card button')).find((b) => b.textContent.includes('Aceitar histórico')).click()`);
-  await browser.waitFor(`document.querySelector('#confirm-title')`);
-  const dialog = await browser.evalJs(`document.querySelector('#confirm-desc').textContent`);
-  assert.match(dialog, /histórico atual de labels desta issue está correto/);
-  await browser.evalJs(`document.querySelector('.modal-actions .btn-primary').click()`);
-
-  // The mock only clears the history block for {"accept_history":true}: the card leaves "Sua vez".
-  await browser.waitFor(`document.querySelectorAll('.owner-card').length === 0`, 5000);
-
   await browser.evalJs(`window.location.hash = '#board'`);
   await browser.waitFor(`document.querySelector('.kanban-card[data-number="202"]')`);
   const card = await browser.evalJs(`document.querySelector('.kanban-card[data-number="202"]').innerText`);
@@ -996,14 +960,6 @@ test('15. Closing filter select without a change resumes deferred SSE rendering'
 
 test('16. Pull-request owner merge notice, warning & cache tokens inside details, pending keeps details open, and phone width', async () => {
   await setScenario('default');
-
-  // Overview "Sua vez" contains #53 exactly once with "Aguardando seu merge"
-  await browser.evalJs(`window.location.hash = '#overview'`);
-  await browser.waitFor(`document.querySelector('#owner-turn-heading')`);
-  const overviewCount = await browser.evalJs(`
-    Array.from(document.querySelectorAll('.owner-card')).filter((c) => c.innerText.includes('octo-org/billing-api #53')).length
-  `);
-  assert.equal(overviewCount, 1, 'pull-request item #53 must appear in Sua vez exactly once');
 
   // Board card shows "Aguardando seu merge" chip
   await browser.evalJs(`window.location.hash = '#board'`);

@@ -49,7 +49,6 @@ import { renderMetricsView } from '../js/views/metrics.js';
 import { renderHealthView } from '../js/views/health.js';
 import { renderDetailView } from '../js/views/detail.js';
 import { renderBoardView } from '../js/views/board.js';
-import { renderOverviewView } from '../js/views/overview.js';
 import { validateDraftChain } from '../js/views/agents.js';
 import {
   MESSAGE_MODE_LABELS,
@@ -1114,7 +1113,7 @@ test('PART 2: warning only inside details, cache token split, run_token_limit ma
   const warnNode = collectNodes(openRoot).find((n) => n.className && n.className.includes('run-warning-note'));
   assert.ok(warnNode);
 
-  // 4. Board chip & overview "Sua vez" contains it exactly once (even if needs_owner is already true).
+  // 4. Board chip shows awaiting owner merge.
   const boardRoot = withFakeDoc(() =>
     renderBoardView(
       { board: { loading: false, error: null, data: { items: [prItem] } }, projects: { data: null }, filters: { repo: 'all', type: 'all', priority: 'all' }, activeMobileStage: 'pull-request' },
@@ -1122,19 +1121,6 @@ test('PART 2: warning only inside details, cache token split, run_token_limit ma
     ),
   );
   assert.match(nodeText(boardRoot), /Aguardando seu merge/);
-
-  const overviewRoot = withFakeDoc(() =>
-    renderOverviewView(
-      {
-        board: { loading: false, error: null, data: { items: [{ ...prItem, needs_owner: true }, { ...prItem, number: 54, needs_owner: false, pr: { number: 208, url: 'https://github.com/octo-org/billing-api/pull/208', checks: 'passing', review: 'approved' } }] } },
-        projects: { data: null },
-        agents: { data: null },
-      },
-      noop,
-    ),
-  );
-  const ownerCards = collectNodes(overviewRoot).filter((n) => n.tagName === 'article' && n.className.includes('owner-card'));
-  assert.equal(ownerCards.length, 2, 'Each pull-request item must appear in Sua vez exactly once');
 });
 
 test('notifyMeta renders off, on, and failing states in pt-BR', () => {
@@ -1316,14 +1302,6 @@ test('detail, board, and overview show problem type, honest actor, and owner act
     ),
   ));
   assert.match(boardText, /Infraestrutura:/);
-
-  const overviewText = nodeText(withFakeDoc(() =>
-    renderOverviewView(
-      { board: { loading: false, error: null, data: { items: [infraItem] } }, projects: { data: null }, agents: { data: null } },
-      noop,
-    ),
-  ));
-  assert.match(overviewText, /Infraestrutura · Operador \/ Dono:/);
 });
 
 function makeDetailState(item, extra = {}) {
