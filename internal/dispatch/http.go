@@ -357,10 +357,18 @@ func (s *Service) createItem(ctx context.Context, req createItemRequest) (board.
 		return board.Item{}, &itemActionError{503, "Despachante indisponível."}
 	}
 	if division != nil {
+		k := key(repo, i.Number)
+		_, existed := s.state.data.Items[k]
 		rec := s.record(repo, i.Number)
+		prevDivision, prevEvents := rec.Division, rec.DivisionEvents
 		rec.Division = division
 		recordDivisionEvent(rec, divisionEventText(*division))
 		if s.save() != nil {
+			if !existed {
+				delete(s.state.data.Items, k)
+			} else {
+				rec.Division, rec.DivisionEvents = prevDivision, prevEvents
+			}
 			s.mu.Unlock()
 			return board.Item{}, &itemActionError{503, "Despachante indisponível."}
 		}

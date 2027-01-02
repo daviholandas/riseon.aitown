@@ -73,8 +73,9 @@ type record struct {
 	ReplanNote   string                  `json:",omitempty"` // set while the Lead has to plan again
 
 	// The plan of the task (docs/v2/orchestration.md): PlanDigest names the block the factory wrote in the
-	// specification.
-	PlanDigest string `json:",omitempty"`
+	// specification. PendingPlanDigest is saved before putPartAgent patches GitHub so a restart accepts it.
+	PlanDigest        string `json:",omitempty"`
+	PendingPlanDigest string `json:",omitempty"`
 	// Division choice of the owner (issue #145).
 	Division       *board.DivisionChoice `json:",omitempty"`
 	DivisionEvents []board.Event         `json:",omitempty"`
@@ -182,6 +183,8 @@ type execution struct {
 	Stopping bool `json:",omitempty"`
 	// News is how much of the news of the plan went into this Lead turn.
 	News int `json:",omitempty"`
+	// Division is the owner's division choice that this Lead run's prompt contained.
+	Division *board.DivisionChoice `json:",omitempty"`
 }
 
 type budget struct {

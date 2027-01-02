@@ -630,6 +630,11 @@ func (s *Service) advanceWithHealth(ctx context.Context, c *card, runnerOK bool)
 			}
 		}
 		if s.agentMode() {
+			if s.reconcilePendingPlanDigest(c.issue.Body, r) {
+				if err := s.save(); err != nil {
+					return err
+				}
+			}
 			if _, err := approvedPlan(c.issue.Body, r.PlanDigest); err != nil {
 				// A new specification replaces the block, also when the item already had one.
 				r.LeadDone, r.ReplanNote = false, planInvalidNote
@@ -1182,6 +1187,14 @@ func (s *Service) applyResult(ctx context.Context, c card, r *record, ck checkou
 	output, problems := parseRoleOutput(answer, x.Result.Summary)
 	// In the publish phase the answer was already accepted, and its own run counts against the budget by now.
 	if len(problems) == 0 && answer == "lead" && x.Phase == "returned" {
+		if s.agentMode() && r.parent == nil && x.Division != nil && !sameDivisionChoice(x.Division, r.Division) &&
+			s.divisionAnswerNeedsRerunLocked(r, output.lead) {
+			// The owner changed the choice while this Lead run was working, and the answer does not fit the new
+			// choice. Run again with the new prompt without counting a failure or a format correction.
+			r.FormatCorrection = nil
+			s.phaseWake = true
+			return s.finishRun(ctx, fresh, r, "stopped", "", false, false)
+		}
 		problems = s.checkLeadPlanLocked(r, output.lead)
 	}
 	if len(problems) > 0 {

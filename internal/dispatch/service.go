@@ -1558,6 +1558,9 @@ func (s *Service) start(ctx context.Context, c card, r *record, role, digest, ba
 		// This run resolves the conflict of joining the part into the task branch.
 		x.Join = &joinIntent{Part: p.ID, Parent: r.parent.Plan.Head, Commit: r.branchHead()}
 	}
+	if role == "lead" && r.parent == nil && s.agentMode() {
+		x.Division = cloneDivisionChoice(r.Division)
+	}
 	r.Active = x
 	r.FormatCorrection = nil
 	r.LastItem = &c.item

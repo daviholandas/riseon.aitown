@@ -129,7 +129,55 @@ func filterChainByDivision(chain []AgentEntry, chosen []board.Agent) []AgentEntr
 	return out
 }
 
-// filterEntriesByDivision applies the task's division agent filter when role is engineer.
+func cloneDivisionChoice(d *board.DivisionChoice) *board.DivisionChoice {
+	mode := board.DivisionLead
+	var agents []board.Agent
+	if d != nil {
+		if m, ok := normalizeDivisionMode(d.Mode); ok {
+			mode = m
+		}
+		if len(d.Agents) > 0 {
+			agents = slices.Clone(d.Agents)
+		}
+	}
+	return &board.DivisionChoice{Mode: mode, Agents: agents}
+}
+
+func sameDivisionChoice(a, b *board.DivisionChoice) bool {
+	ca, cb := cloneDivisionChoice(a), cloneDivisionChoice(b)
+	if ca.Mode != cb.Mode || len(ca.Agents) != len(cb.Agents) {
+		return false
+	}
+	for i := range ca.Agents {
+		if !sameAgentEntry(agentEntryOf(ca.Agents[i]), agentEntryOf(cb.Agents[i])) {
+			return false
+		}
+	}
+	return true
+}
+
+// reconcilePendingPlanDigest accepts a plan digest saved by putPartAgent right before PATCHing GitHub, or clears
+// it if GitHub still holds the previous digest. It reports true when r changed and should be saved.
+func (s *Service) reconcilePendingPlanDigest(body string, r *record) bool {
+	if r == nil || r.PendingPlanDigest == "" {
+		return false
+	}
+	got := planBlockDigest(body)
+	switch got {
+	case r.PendingPlanDigest:
+		r.PlanDigest = r.PendingPlanDigest
+		r.PendingPlanDigest = ""
+		return true
+	case r.PlanDigest:
+		r.PendingPlanDigest = ""
+		return true
+	default:
+		return false
+	}
+}
+
+// filterEntriesByDivision applies the task's division agent filter when role is engineer. When r is a part with
+// a named agent in the allowed list, that agent stays first and the rest follow in the owner's chosen order.
 func (s *Service) filterEntriesByDivision(r *record, role string, entries []AgentEntry) []AgentEntry {
 	if role != "engineer" || r == nil {
 		return entries
@@ -138,7 +186,88 @@ func (s *Service) filterEntriesByDivision(r *record, role string, entries []Agen
 	if task.Division == nil || len(task.Division.Agents) == 0 {
 		return entries
 	}
-	return filterChainByDivision(entries, task.Division.Agents)
+	out := filterChainByDivision(entries, task.Division.Agents)
+	if r.own != nil && r.own.Agent != nil {
+		named := agentEntryOf(*r.own.Agent)
+		if idx := slices.IndexFunc(out, func(e AgentEntry) bool { return sameAgentEntry(e, named) }); idx > 0 {
+			reordered := make([]AgentEntry, 0, len(out))
+			reordered = append(reordered, out[idx])
+			reordered = append(reordered, out[:idx]...)
+			reordered = append(reordered, out[idx+1:]...)
+			out = reordered
+		}
+	}
+	return out
+}
+
+// checkDivisionReviewers refuses a chosen agent list only when no single agent in it leaves enough independent
+// reviewers; chooseLocked stops the other agents if they would violate the reviewer rule.
+func checkDivisionReviewers(entries []AgentEntry, sensitive bool, check func([]AgentEntry, bool) []board.RunProblem) []board.RunProblem {
+	if len(entries) == 0 {
+		return nil
+	}
+	var first []board.RunProblem
+	for _, e := range entries {
+		probs := check([]AgentEntry{e}, sensitive)
+		if len(probs) == 0 {
+			return nil
+		}
+		if len(first) == 0 {
+			first = probs
+		}
+	}
+	return first
+}
+
+// planAuthors lists the distinct named agents across every part of a plan.
+func planAuthors(plan planSpec) []AgentEntry {
+	var authors []AgentEntry
+	for _, p := range plan.Parts {
+		if p.Agent == nil {
+			continue
+		}
+		e, err := partAgent(*p.Agent)
+		if err != nil {
+			continue
+		}
+		if !slices.ContainsFunc(authors, func(a AgentEntry) bool { return sameAgentEntry(a, e) }) {
+			authors = append(authors, e)
+		}
+	}
+	return authors
+}
+
+// divisionAnswerNeedsRerunLocked reports whether a Lead answer produced under an older division choice does not
+// satisfy the owner's new choice and should be planned again without counting a failure or format correction.
+func (s *Service) divisionAnswerNeedsRerunLocked(r *record, o leadOutput) bool {
+	if !o.HasDivisionReason {
+		return false
+	}
+	switch r.divisionMode() {
+	case board.DivisionSingle:
+		if o.Plan != nil {
+			return true
+		}
+	case board.DivisionDivide:
+		if !dividesWork(o.Plan) {
+			return true
+		}
+	}
+	if dividesWork(o.Plan) {
+		for _, p := range o.Plan.Parts {
+			if p.Agent == nil {
+				continue
+			}
+			entry, err := partAgent(*p.Agent)
+			if err != nil {
+				return false
+			}
+			if _, ok := s.resolveAllowedAgentLocked(r, entry); !ok {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // validateDivisionLocked checks the owner's division choice against the engineering team and the reviewer
@@ -172,32 +301,43 @@ func (s *Service) validateDivisionLocked(r *record, req board.DivisionChoice, se
 		entries = append(entries, member)
 		chosen = append(chosen, board.Agent{CLI: member.CLI, Provider: member.Provider, Model: member.Model})
 	}
-	if probs := s.checkReviewersLocked(r, entries, sensitive); len(probs) > 0 {
+	if probs := checkDivisionReviewers(entries, sensitive, func(authors []AgentEntry, sens bool) []board.RunProblem {
+		return s.checkReviewersLocked(r, authors, sens)
+	}); len(probs) > 0 {
 		return board.DivisionChoice{}, http.StatusConflict, probs[0].Problem
 	}
 	return board.DivisionChoice{Mode: mode, Agents: chosen}, 0, ""
 }
 
-// resolveAllowedAgentLocked checks an agent named by the Lead against the owner's chosen list. When the owner
-// left the list empty, any valid Engineer agent is accepted. An empty model resolves to the unique matching
-// entry in the chosen list. The caller holds s.mu.
+// resolveAllowedAgentLocked checks an agent named by the Lead against the owner's chosen list, or the item's
+// engineering team when the list is empty. An empty model resolves to the unique matching entry. The caller holds
+// s.mu.
 func (s *Service) resolveAllowedAgentLocked(r *record, entry AgentEntry) (AgentEntry, bool) {
-	if r == nil {
-		return entry, true
+	var allowed []AgentEntry
+	task := r
+	if r != nil {
+		task = r.task()
 	}
-	task := r.task()
-	if task.Division == nil || len(task.Division.Agents) == 0 {
-		return entry, true
+	if task != nil && task.Division != nil && len(task.Division.Agents) > 0 {
+		allowed = make([]AgentEntry, len(task.Division.Agents))
+		for i, a := range task.Division.Agents {
+			allowed[i] = agentEntryOf(a)
+		}
+	} else {
+		team := s.teamFor(task, "engineer")
+		allowed = make([]AgentEntry, len(team))
+		for i, m := range team {
+			allowed[i] = m.AgentEntry
+		}
 	}
 	var match *AgentEntry
 	matches := 0
-	for _, a := range task.Division.Agents {
-		allowed := agentEntryOf(a)
-		if sameAgentEntry(allowed, entry) {
-			return allowed, true
+	for _, candidate := range allowed {
+		if sameAgentEntry(candidate, entry) {
+			return candidate, true
 		}
-		if entry.Model == "" && allowed.CLI == entry.CLI && allowed.Provider == entry.Provider {
-			tmp := allowed
+		if entry.Model == "" && candidate.CLI == entry.CLI && candidate.Provider == entry.Provider {
+			tmp := candidate
 			match = &tmp
 			matches++
 		}
@@ -303,12 +443,16 @@ func recordDivisionEvent(r *record, text string) {
 }
 
 // divisionMismatch reports why the existing specification does not match the owner's division choice, or "".
-func divisionMismatch(choice board.DivisionChoice, plan *planSpec) string {
-	switch {
-	case choice.Mode == board.DivisionSingle && dividesWork(plan):
-		return "the specification has a multi-part plan, but the owner asked for a single agent"
-	case choice.Mode == board.DivisionDivide && !dividesWork(plan):
-		return "the specification has no plan, but the owner asked to divide the task"
+// modeChanged is true only when the owner changed the mode itself, so changing only agents on an already
+// answered divide task with no plan does not force a useless replan.
+func divisionMismatch(choice board.DivisionChoice, plan *planSpec, modeChanged bool) string {
+	if modeChanged {
+		switch {
+		case choice.Mode == board.DivisionSingle && dividesWork(plan):
+			return "the specification has a multi-part plan, but the owner asked for a single agent"
+		case choice.Mode == board.DivisionDivide && !dividesWork(plan):
+			return "the specification has no plan, but the owner asked to divide the task"
+		}
 	}
 	if len(choice.Agents) > 0 && plan != nil {
 		for _, p := range plan.Parts {
@@ -403,43 +547,81 @@ func (s *Service) putDivision(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		ctx := r.Context()
-		rec.Division = &choice
-		recordDivisionEvent(rec, divisionEventText(choice))
+		reconciled := s.reconcilePendingPlanDigest(c.issue.Body, rec)
+		prevMode := rec.divisionMode()
+		modeChanged := choice.Mode != prevMode
 
-		// If the Lead already wrote a specification and the new choice contradicts it, send the item back to
-		// refinement through the existing replan path and drop any given approval.
+		// Determine whether the existing specification contradicts the new choice before mutating anything.
+		why := ""
 		if hasSpec(c) {
 			plan, err := approvedPlan(c.issue.Body, rec.PlanDigest)
-			why := ""
 			if err != nil {
 				why = "the existing plan block is invalid"
 			} else {
-				why = divisionMismatch(choice, plan)
+				why = divisionMismatch(choice, plan, modeChanged)
 			}
-			if why != "" {
-				s.discardCorrection(c, rec)
-				rec.ReadyDigest, rec.ReadyAt, rec.TelegramReady = "", time.Time{}, ""
-				rec.LeadDone = false
-				rec.ReplanNote = divisionReplanNote(choice, why)
-				if c.item.Stage == "ready" || c.item.Stage == "in-progress" {
-					var remove []string
-					if c.item.Blocked && rec.BlockedReason == reasonPlanInvalid {
-						remove = []string{"blocked"}
-						rec.BlockPending, rec.BlockedReason = false, ""
-						c.item.Blocked = false
-					}
-					if err := s.labels(ctx, c, "refining", nil, remove); err != nil {
-						fail(w, http.StatusBadGateway, "O GitHub não confirmou a volta para Refinamento.")
-						return
-					}
-					c.item.Stage, c.item.StageSince = "refining", utcNow()
-					c.item.AllowedMoves = moves(c, rec)
+		}
+		needMove := why != "" && (c.item.Stage == "ready" || c.item.Stage == "in-progress")
+		var remove []string
+		if needMove && c.item.Blocked && rec.BlockedReason == reasonPlanInvalid {
+			remove = []string{"blocked"}
+		}
+		if needMove {
+			if err := s.labels(ctx, c, "refining", nil, remove); err != nil {
+				if reconciled {
+					_ = s.save()
 				}
+				fail(w, http.StatusBadGateway, "O GitHub não confirmou a volta para Refinamento.")
+				return
+			}
+		}
+
+		// Snapshot record fields so a failed save leaves nothing half-changed in memory.
+		prevDivision := rec.Division
+		prevEvents := rec.DivisionEvents
+		prevReadyDigest := rec.ReadyDigest
+		prevReadyAt := rec.ReadyAt
+		prevTelegramReady := rec.TelegramReady
+		prevLeadDone := rec.LeadDone
+		prevReplanNote := rec.ReplanNote
+		prevBlockPending := rec.BlockPending
+		prevBlockedReason := rec.BlockedReason
+		prevFC := rec.FormatCorrection
+
+		rec.Division = &choice
+		recordDivisionEvent(rec, divisionEventText(choice))
+		if why != "" {
+			rec.FormatCorrection = nil
+			rec.ReadyDigest, rec.ReadyAt, rec.TelegramReady = "", time.Time{}, ""
+			rec.LeadDone = false
+			rec.ReplanNote = divisionReplanNote(choice, why)
+			if len(remove) > 0 {
+				rec.BlockPending, rec.BlockedReason = false, ""
 			}
 		}
 		if err := s.save(); err != nil {
+			rec.Division = prevDivision
+			rec.DivisionEvents = prevEvents
+			rec.ReadyDigest = prevReadyDigest
+			rec.ReadyAt = prevReadyAt
+			rec.TelegramReady = prevTelegramReady
+			rec.LeadDone = prevLeadDone
+			rec.ReplanNote = prevReplanNote
+			rec.BlockPending = prevBlockPending
+			rec.BlockedReason = prevBlockedReason
+			rec.FormatCorrection = prevFC
 			fail(w, http.StatusServiceUnavailable, "Despachante indisponível.")
 			return
+		}
+		if why != "" && prevFC != nil {
+			s.removeCheckoutDirs(c, prevFC.CheckoutID)
+		}
+		if needMove {
+			if len(remove) > 0 {
+				c.item.Blocked = false
+			}
+			c.item.Stage, c.item.StageSince = "refining", utcNow()
+			c.item.AllowedMoves = moves(c, rec)
 		}
 		s.bumpItemEpochLocked(key(c.repo, c.issue.Number))
 		item := s.refreshItem(ctx, c.repo, c.issue.Number, c)
@@ -485,6 +667,12 @@ func (s *Service) putPartAgent(w http.ResponseWriter, r *http.Request) {
 			reply(w, http.StatusConflict, map[string]any{"error": "O agente de uma parte só pode ser alterado enquanto o plano aguarda aprovação.", "item": item})
 			return
 		}
+		if s.reconcilePendingPlanDigest(c.issue.Body, rec) {
+			if err := s.save(); err != nil {
+				fail(w, http.StatusServiceUnavailable, "Despachante indisponível.")
+				return
+			}
+		}
 		plan, err := approvedPlan(c.issue.Body, rec.PlanDigest)
 		if err != nil || plan == nil {
 			item, _ := s.entry(c)
@@ -513,11 +701,11 @@ func (s *Service) putPartAgent(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			chosen := team[matched].AgentEntry
-			if probs := s.checkReviewersLocked(rec, []AgentEntry{chosen}, c.item.Sensitive); len(probs) > 0 {
+			plan.Parts[idx].Agent = &board.Agent{CLI: chosen.CLI, Provider: chosen.Provider, Model: chosen.Model}
+			if probs := s.checkReviewersLocked(rec, planAuthors(*plan), c.item.Sensitive); len(probs) > 0 {
 				fail(w, http.StatusConflict, probs[0].Problem)
 				return
 			}
-			plan.Parts[idx].Agent = &board.Agent{CLI: chosen.CLI, Provider: chosen.Provider, Model: chosen.Model}
 			eventText = fmt.Sprintf("Dono mudou o agente da parte %s para %s.", partID, chosen.label())
 		}
 		newBody, ok := replacePlanBlock(c.issue.Body, *plan)
@@ -549,21 +737,37 @@ func (s *Service) putPartAgent(w http.ResponseWriter, r *http.Request) {
 			reply(w, http.StatusConflict, map[string]any{"error": "A issue foi alterada ao mesmo tempo. Atualize a página e tente novamente.", "item": item})
 			return
 		}
+		// Persist PendingPlanDigest before PATCH so a crash between PATCH and save accepts the new plan after restart.
+		prevPending := rec.PendingPlanDigest
+		rec.PendingPlanDigest = newDigest
+		if err := s.save(); err != nil {
+			rec.PendingPlanDigest = prevPending
+			fail(w, http.StatusServiceUnavailable, "Despachante indisponível.")
+			return
+		}
 		var updated issue
 		if err := s.g.call(ctx, c.repo, "PATCH", issuePath(c.issue.Number), map[string]any{"body": newBody}, &updated); err != nil {
+			rec.PendingPlanDigest = prevPending
+			_ = s.save()
 			fail(w, http.StatusBadGateway, "O GitHub não confirmou a atualização do plano.")
 			return
 		}
 		if updated.Body != "" && planBlockDigest(updated.Body) != newDigest {
+			rec.PendingPlanDigest = prevPending
+			_ = s.save()
 			s.bumpItemEpochLocked(key(c.repo, c.issue.Number))
 			fresh.issue = updated
 			item := s.publishItem(fresh)
 			reply(w, http.StatusConflict, map[string]any{"error": "A issue foi alterada ao mesmo tempo. Atualize a página e tente novamente.", "item": item})
 			return
 		}
+		crashPoint("part-agent-patched")
+		prevPlanDigest, prevPendingDigest, prevEvents := rec.PlanDigest, rec.PendingPlanDigest, rec.DivisionEvents
 		rec.PlanDigest = newDigest
+		rec.PendingPlanDigest = ""
 		recordDivisionEvent(rec, eventText)
 		if err := s.save(); err != nil {
+			rec.PlanDigest, rec.PendingPlanDigest, rec.DivisionEvents = prevPlanDigest, prevPendingDigest, prevEvents
 			fail(w, http.StatusServiceUnavailable, "Despachante indisponível.")
 			return
 		}
