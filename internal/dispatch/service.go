@@ -61,6 +61,8 @@ type Config struct {
 	RunMemoryMB       int    `yaml:"run_memory_mb,omitempty"`
 	FactoryCIRepo     string `yaml:"factory_ci_repo,omitempty"`
 	FactoryCISHA      string `yaml:"factory_ci_sha,omitempty"`
+	// FactoryRepo is the repository of the factory itself. The App may reach it, but it is never a project.
+	FactoryRepo string `yaml:"factory_repo,omitempty"`
 }
 
 type Service struct {
@@ -188,6 +190,15 @@ func ValidateConfig(cfg *Config) error {
 			return fmt.Errorf("invalid dispatcher project %q: invalid deploy_actor %q", rawRepo, p.DeployActor)
 		}
 		seen[p.Repo] = true
+	}
+	if cfg.FactoryRepo != "" {
+		cfg.FactoryRepo = strings.ToLower(strings.TrimSpace(cfg.FactoryRepo))
+		if !validRepo(cfg.FactoryRepo) {
+			return fmt.Errorf("invalid factory_repo %q", cfg.FactoryRepo)
+		}
+		if seen[cfg.FactoryRepo] {
+			return fmt.Errorf("invalid dispatcher project %q: it is the repository of the factory", cfg.FactoryRepo)
+		}
 	}
 	if cfg.FactoryCIRepo != "" {
 		cfg.FactoryCIRepo = strings.ToLower(strings.TrimSpace(cfg.FactoryCIRepo))

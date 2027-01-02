@@ -106,7 +106,7 @@ bright_dispatcher_config:
   owner: octocat
   app_bot: 'example-factory[bot]'
   projects:
-    - repo: octo-org/example
+    - repo: octo-org/app
 YAML
   {
     echo 'bright_dispatcher_github_app_key: |'
@@ -694,7 +694,7 @@ test -n "$dispatcher"
 pfile=/var/lib/docker/volumes/aitown-bright_dispatcher-state/_data/projects.json
 prepfile=/var/lib/docker/volumes/aitown-bright_dispatcher-state/_data/preparations.json
 test -f "$pfile"
-jq -e '.version == 1 and .imported == true and ([.projects[].repo] == ["octo-org/example"])' "$pfile" >/dev/null
+jq -e '.version == 1 and .imported == true and ([.projects[].repo] == ["octo-org/app"])' "$pfile" >/dev/null
 cp "$pfile" /tmp/projects.orig.json
 if [ -f "$prepfile" ]; then cp "$prepfile" /tmp/preparations.orig.json; else rm -f /tmp/preparations.orig.json; fi
 now=$(date -u +%Y-%m-%dT%H:%M:%SZ)
@@ -714,7 +714,7 @@ done
 jq -e '([.projects[].repo] == ["octo-org/extra"])' "$pfile" >/dev/null
 jq -e '.version == 1 and ([.records[].repo] == ["octo-org/drill-prep"])' "$prepfile" >/dev/null
 SH
-  # Re-run the installer while YAML still lists only octo-org/example.
+  # Re-run the installer while YAML still lists only octo-org/app.
   factory_playbook >"$log" 2>&1 || { tail -60 "$log"; return 1; }
   br <<'SH'
 set -euo pipefail

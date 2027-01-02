@@ -547,8 +547,7 @@ func TestTelegramQuadroStatusMetricasAndProjeto(t *testing.T) {
 
 	// /metricas renders today's counters.
 	now := utcNow()
-	finished := now.Add(-2 * time.Minute)
-	started := finished.Add(-30 * time.Second)
+	started, finished := now, now.Add(30*time.Second) // Never yesterday, also right after midnight UTC.
 	s.mu.Lock()
 	s.state.data.Days[now.Format(time.DateOnly)] = budget{Runs: 2, Tokens: 1234}
 	s.record(testRepo, 12).Runs = []board.Run{{ID: "r1", StartedAt: started, FinishedAt: &finished}}
