@@ -10,7 +10,7 @@ import {
 } from '../../../js/app/shell.js';
 import { t } from '../../i18n';
 import { Icon } from '../../ui/Icon';
-import { agentLabel, partWaitLines } from './TeamHelpers';
+import { agentLabel, partWaitLines } from '../plan';
 
 interface Props {
   task: TaskDetail;

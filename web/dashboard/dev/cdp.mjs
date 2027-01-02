@@ -147,15 +147,19 @@ export async function launchBrowser() {
       });
     },
     async goto(url) {
-      const loaded = new Promise((resolve) => {
-        const handler = () => {
-          eventListeners.get('Page.loadEventFired')?.delete(handler);
-          resolve();
-        };
+      let handler;
+      let timer;
+      const loaded = new Promise((resolve, reject) => {
+        handler = resolve;
         on('Page.loadEventFired', handler);
+        timer = setTimeout(() => reject(new Error(`Navigation to ${url} timed out after 15 seconds`)), 15000);
       });
-      await send('Page.navigate', { url });
-      await loaded;
+      try {
+        await Promise.all([send('Page.navigate', { url }), loaded]);
+      } finally {
+        clearTimeout(timer);
+        eventListeners.get('Page.loadEventFired')?.delete(handler);
+      }
     },
     async evalJs(expression) {
       const res = await send('Runtime.evaluate', {

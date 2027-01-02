@@ -27,6 +27,12 @@ export function stopAllLivePolling() {
   }
 }
 
+function trackedRuns() {
+  const runs = new Set(state.detailUi.expandedRuns);
+  if (state.detailUi.selectedRun) runs.add(state.detailUi.selectedRun);
+  return runs;
+}
+
 export function ensureLiveElapsedTicker() {
   const item = state.detail.data;
   const hasActiveRun =
@@ -36,7 +42,7 @@ export function ensureLiveElapsedTicker() {
     Boolean(item) &&
     (isRunActive(item.run) ||
       (Array.isArray(item.runs) && item.runs.some((r) => isRunActive(r))) ||
-      Array.from(state.detailUi.expandedRuns).some((runId) => {
+      Array.from(trackedRuns()).some((runId) => {
         const run = findRunById(item, runId);
         const entry = state.runTraces[traceKey(item.repo, item.number, runId)];
         return isRunActive(run, entry?.data);
@@ -88,7 +94,7 @@ export function canPollTrace(repo, number, runId) {
   if (state.route.view !== 'detail') return false;
   if (state.route.repo !== repo || state.route.number !== number) return false;
   if (document.visibilityState !== 'visible') return false;
-  if (!state.detailUi.expandedRuns.has(runId)) return false;
+  if (!trackedRuns().has(runId)) return false;
   const item = state.detail.data;
   if (!item || item.repo !== repo || item.number !== number) return false;
   const run = findRunById(item, runId);
@@ -116,7 +122,7 @@ export function syncLivePolling() {
     }
   }
 
-  for (const runId of state.detailUi.expandedRuns) {
+  for (const runId of trackedRuns()) {
     const key = traceKey(item.repo, item.number, runId);
     if (canPollTrace(item.repo, item.number, runId) && !livePollTimers.has(key)) {
       scheduleLivePoll(item.repo, item.number, runId);

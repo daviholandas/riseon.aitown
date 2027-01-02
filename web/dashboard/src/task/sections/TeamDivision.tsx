@@ -13,7 +13,8 @@ import { t, type MessageKey } from '../../i18n';
 import { Icon } from '../../ui/Icon';
 import { Chip } from '../../ui/parts';
 import { TeamCliLogo } from './TeamCliLogo';
-import { agentLabel, agentSpecKey, engineerEntries } from './TeamHelpers';
+import { agentLabel } from '../plan';
+import { agentSpecKey, engineerEntries } from './TeamHelpers';
 
 const MODES: { id: DivisionMode; label: MessageKey }[] = [
   { id: 'lead', label: 'team.division.modeLead' },

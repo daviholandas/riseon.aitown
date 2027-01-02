@@ -1,3 +1,4 @@
+import { agentLabel, orderPlanParts, partWaitLines } from '../plan';
 import {
   actions,
   agentText,
@@ -17,13 +18,10 @@ import { Chip, type Tone } from '../../ui/parts';
 import { PART_STATES } from '../parts';
 import { TeamCliLogo } from './TeamCliLogo';
 import {
-  agentLabel,
   agentSpecKey,
   engineerEntries,
   guessCliFromText,
-  orderPlanParts,
   PART_STATE_ICONS,
-  partWaitLines,
   sumPartBudgets,
 } from './TeamHelpers';
 import { TeamPartDetail } from './TeamPartDetail';

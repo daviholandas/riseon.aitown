@@ -8,6 +8,8 @@ export {
   PROJECT_PAUSED_RESUME_NOTE,
   STAGING_UNCONFIGURED_MESSAGE,
   CLI_LABELS,
+  CHECK_LABELS,
+  REVIEW_LABELS,
   NO_DATA,
   OWNER_ACTION_LABELS,
   PRIORITIES,
@@ -73,3 +75,5 @@ export { boot, signedIn } from './controller.js';
 export { renderLegacyView } from './legacy-view.js';
 export { attachView } from './render.js';
 export { subscribeStatus } from './status.js';
+
+export { syncLivePolling } from './polling.js';

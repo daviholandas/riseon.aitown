@@ -83,17 +83,17 @@ test('3. Item detail: agent claim vs verified proof & create item', async () => 
 
   const detailCheck = await browser.evalJs(`({
     vsHeading: document.querySelector('#vs-heading')?.textContent,
-    claimText: document.querySelector('.vs-card-claim')?.innerText,
-    proofText: document.querySelector('.vs-card-proof-crit')?.innerText,
-    runsCount: document.querySelectorAll('.run-card').length,
-    eventsCount: document.querySelectorAll('.timeline-item').length,
+    claimText: document.querySelector('.cvp-box-claim')?.innerText,
+    proofText: document.querySelector('.cvp-box.crit')?.innerText,
   })`);
 
-  assert.match(detailCheck.vsHeading, /agente disse.*provado/i);
+  assert.match(detailCheck.vsHeading, /agente vs prova github/i);
   assert.match(detailCheck.claimText, /todos os testes estão passando/i);
   assert.match(detailCheck.proofText, /Testes falharam/i);
-  assert.equal(detailCheck.runsCount, 2);
-  assert.equal(detailCheck.eventsCount, 4);
+  await openRoute('#item/octo-org/example/102/runs');
+  await browser.waitFor(`document.querySelectorAll('.run-card').length === 2`);
+  await openRoute('#item/octo-org/example/102/history');
+  await browser.waitFor(`document.querySelectorAll('.history-item').length === 4`);
 
   // Create item flow (via the sidebar)
   await browser.evalJs(`document.querySelector('[data-focus-key="sidebar-new-item"]').click();`);
@@ -115,6 +115,8 @@ test('4. XSS resistance with malicious scenario', async () => {
   await browser.evalJs(`window.__xss = undefined; window.location.hash = '#item/octo-org/example/666'`);
   await browser.waitFor(`document.querySelector('#detail-title')`);
 
+  await openRoute('#item/octo-org/example/666/description');
+  await browser.waitFor(`document.querySelector('#main-content')?.innerText.includes('<script>window.__xss=')`);
   const xssAudit = await browser.evalJs(`(() => {
     const main = document.querySelector('#main-content');
     const scripts = main.querySelectorAll('script, iframe, object, embed').length;
@@ -135,18 +137,21 @@ test('4. XSS resistance with malicious scenario', async () => {
   assert.equal(xssAudit.links.includes('https://example.com/seguro'), true);
   assert.equal(xssAudit.hasEscapedPayload, true);
 
+  await openRoute('#item/octo-org/example/666/team');
+  await browser.waitFor(`document.querySelector('#main-content')?.innerText.includes('Contrato hostil')`);
   const hostilePlan = await browser.evalJs(`({
     text: document.querySelector('#main-content').textContent,
-    parts: document.querySelectorAll('.part-node').length,
+    parts: document.querySelectorAll('.team-list .team-row').length,
     conversation: Boolean(document.querySelector('#conversation-heading')),
     composer: Boolean(document.querySelector('.conversation-composer')),
   })`);
   assert.equal(hostilePlan.parts, 2, 'hostile plan parts are rendered as text buttons');
   assert.match(hostilePlan.text, /Contrato hostil/);
   assert.match(hostilePlan.text, /Parte A/);
-  assert.match(hostilePlan.text, /Mensagem hostil/);
-  assert.equal(hostilePlan.conversation, true);
-  assert.equal(hostilePlan.composer, false, 'no new control without the runtime');
+  await openRoute('#item/octo-org/example/666/conversation');
+  await browser.waitFor(`document.querySelector('#conversation-heading')`);
+  assert.match(await browser.evalJs(`document.querySelector('#main-content').textContent`), /Mensagem hostil/);
+  assert.equal(await browser.evalJs(`Boolean(document.querySelector('.conversation-composer'))`), false, 'no new control without the runtime');
 });
 
 test('5. Empty state, null -> "sem dados", stale/error state, SSE, and theme toggle', async () => {
@@ -183,9 +188,9 @@ test('9. a removed issue is shown as removed on the board and detail', async () 
 
   await browser.evalJs(`window.location.hash = '#item/octo-org/example/202'`);
   await browser.waitFor(`document.querySelector('#detail-title')`);
-  const detail = await browser.evalJs(`document.querySelector('.detail-header').innerText`);
+  const detail = await browser.evalJs(`document.querySelector('.task-header').innerText`);
   assert.match(detail, /Issue removida: a issue saiu da lista monitorada/);
-  const actions = await browser.evalJs(`document.querySelectorAll('.detail-header .action-bar button').length`);
+  const actions = await browser.evalJs(`document.querySelectorAll('.task-header-actions button').length`);
   assert.equal(actions, 0);
 });
 
@@ -263,8 +268,8 @@ test('10. Mid-session 401 redirects to Login instead of looping SSE and clears m
 test('17. Running vs waiting board cards', async () => {
   await setScenario('default');
 
+  await openRoute('#board');
   // Board distinguishes running (#105 in review) from waiting (#53 in pull-request).
-  await browser.evalJs(`window.location.hash = '#board'`);
   await browser.waitFor(`document.querySelector('[data-stage="pull-request"]')`);
   await browser.evalJs(`document.querySelector('[data-stage="pull-request"]').click()`);
   await browser.waitFor(`document.querySelector('.board-card[data-number="53"]')`);

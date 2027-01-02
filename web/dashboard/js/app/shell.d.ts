@@ -70,7 +70,7 @@ export interface BoardItem {
   owner_action?: string | null;
   allowed_moves?: Stage[];
   production_pr_url?: string | null;
-  pr?: { number: number; url: string; checks?: string } | null;
+  pr?: { number: number; url: string; checks?: string; review?: string } | null;
   run?: Run | null;
   /** Only for a task divided in parts. */
   parts?: { total: number; accepted: number } | null;
@@ -283,6 +283,7 @@ export const state: {
   /** What is open on the page of the current task. It is new for each task. */
   detailUi: {
     selectedPart: string | null;
+    selectedRun: string | null;
     dialog: TaskDialog | null;
     expandedRuns: Set<string>;
     expandedSteps: Set<string>;
@@ -462,3 +463,7 @@ export function signedIn(): Promise<void>;
 export function renderLegacyView(): Node;
 export function attachView(view: { root: HTMLElement; commit: () => void }): void;
 export function subscribeStatus(listener: () => void): () => void;
+
+export const CHECK_LABELS: Record<string, string>;
+export const REVIEW_LABELS: Record<string, string>;
+export function syncLivePolling(): void;
