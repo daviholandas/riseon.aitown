@@ -12,7 +12,7 @@ import {
 import { t, type MessageKey } from '../../i18n';
 import { Icon } from '../../ui/Icon';
 import { Chip } from '../../ui/parts';
-import { TeamCliLogo } from './TeamCliLogo';
+import { CliLogo } from '../../ui/CliLogo';
 import { agentLabel } from '../plan';
 import { agentSpecKey, engineerEntries } from './TeamHelpers';
 
@@ -156,7 +156,7 @@ export function TeamDivision({ task }: { task: TaskDetail }) {
                           data-focus-key={`division-agent-${focusSlug}`}
                           onChange={() => toggleAgent(key)}
                         />
-                        <TeamCliLogo cli={entry.cli} />
+                        <CliLogo cli={entry.cli} />
                         <span className="team-agent-info">
                           <span className="team-agent-name">{sanitizeSingleLine(entry.label || agentLabel(entry))}</span>
                           {meta && <span className="af-mono team-agent-meta">{meta}</span>}
@@ -203,7 +203,7 @@ export function TeamDivision({ task }: { task: TaskDetail }) {
               <div className="team-readonly-agents">
                 {savedAgents.map((agent) => (
                   <span key={agentSpecKey(agent)} className="team-readonly-agent">
-                    <TeamCliLogo cli={agent.cli} />
+                    <CliLogo cli={agent.cli} />
                     <span className="af-mono">{agentLabel(agent)}</span>
                   </span>
                 ))}

@@ -14,6 +14,8 @@ import './styles/task.css';
 import './styles/task-runs.css';
 import './styles/task-actions.css';
 import './styles/task-team.css';
+import './styles/agents.css';
+import './styles/projects.css';
 
 const container = document.getElementById('app')!;
 const react = createRoot(container);

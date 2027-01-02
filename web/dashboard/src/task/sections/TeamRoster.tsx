@@ -16,7 +16,7 @@ import { t, type MessageKey } from '../../i18n';
 import { Icon } from '../../ui/Icon';
 import { Chip, type Tone } from '../../ui/parts';
 import { PART_STATES } from '../parts';
-import { TeamCliLogo } from './TeamCliLogo';
+import { CliLogo } from '../../ui/CliLogo';
 import {
   agentSpecKey,
   engineerEntries,
@@ -152,7 +152,7 @@ export function TeamRoster({ task }: { task: TaskDetail }) {
                 <li key={part.id} className="chain-slot team-row">
                   <div className="team-row-top">
                     <div className="team-row-ident">
-                      <TeamCliLogo cli={part.agent?.cli} />
+                      <CliLogo cli={part.agent?.cli} />
                       <div className="team-row-titles">
                         <div className="team-row-name-line">
                           <code className="af-mono team-part-code">{sanitizeSingleLine(part.id)}</code>
@@ -181,7 +181,7 @@ export function TeamRoster({ task }: { task: TaskDetail }) {
           <div className="chain-slot team-row">
             <div className="team-row-top">
               <div className="team-row-ident">
-                <TeamCliLogo cli={task.run?.cli} />
+                <CliLogo cli={task.run?.cli} />
                 <div className="team-row-titles">
                   <div className="team-row-title">{t('team.roster.wholeTask')}</div>
                   <div className="af-mono team-row-agent">
@@ -215,7 +215,7 @@ export function TeamRoster({ task }: { task: TaskDetail }) {
                 <li key={`${review.kind}-${index}`} className={`chain-slot team-row${review.state === 'changes_requested' && hasDisagreement ? ' is-disagree' : ''}`}>
                   <div className="team-row-top">
                     <div className="team-row-ident">
-                      <TeamCliLogo cli={cli} />
+                      <CliLogo cli={cli} />
                       <div className="team-row-titles">
                         <div className="team-row-title">{kindLabel}</div>
                         <div className="af-mono team-row-agent">
@@ -234,7 +234,7 @@ export function TeamRoster({ task }: { task: TaskDetail }) {
           <div className="chain-slot team-row">
             <div className="team-row-top">
               <div className="team-row-ident">
-                <TeamCliLogo cli={null} />
+                <CliLogo cli={null} />
                 <div className="team-row-titles">
                   <div className="team-row-title">{t('team.review.full')}</div>
                   <div className="af-mono team-row-agent">{t('team.roster.defaultAgent')}</div>

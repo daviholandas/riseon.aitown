@@ -1,10 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { state } from '../js/app/shell.js';
+import { Agents } from './agents/Agents';
 import { Archive } from './archive/Archive';
 import { Board } from './board/Board';
 import { LegacyView } from './bridge/LegacyView';
 import { Home } from './home/Home';
 import { Login } from './login/Login';
+import { Projects } from './projects/Projects';
 import { FactoryEmpty } from './shell/FactoryEmpty';
 import { Header } from './shell/Header';
 import { MobileDock } from './shell/MobileDock';
@@ -36,6 +38,10 @@ function Screen() {
       return <Task />;
     case 'factory':
       return <FactoryEmpty />;
+    case 'agents':
+      return <Agents />;
+    case 'projects':
+      return <Projects />;
     default:
       return <LegacyView />;
   }
