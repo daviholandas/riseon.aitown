@@ -27,6 +27,7 @@ type Item struct {
 	Run             *Run           `json:"run"`
 	AllowedMoves    []string       `json:"allowed_moves"`
 	AllowedReturns  []string       `json:"allowed_returns,omitempty"`
+	AllowedActions  []string       `json:"allowed_actions"`
 	Round           int            `json:"round,omitempty"`
 	OwnerTurn       bool           `json:"owner_turn,omitempty"`
 	Returning       *ReturnStatus  `json:"returning,omitempty"`
@@ -164,11 +165,21 @@ type Event struct {
 	URL  *string   `json:"url"`
 }
 
+// RelatedTask links a task to its origin or follow-up.
+type RelatedTask struct {
+	Repo     string `json:"repo"`
+	Number   int    `json:"number"`
+	Title    string `json:"title"`
+	URL      string `json:"url"`
+	Relation string `json:"relation"` // "follow_up" | "origin"
+}
+
 type Detail struct {
 	Item
-	Body   string  `json:"body_markdown"`
-	Runs   []Run   `json:"runs"`
-	Events []Event `json:"events"`
+	Body    string        `json:"body_markdown"`
+	Runs    []Run         `json:"runs"`
+	Events  []Event       `json:"events"`
+	Related []RelatedTask `json:"related,omitempty"`
 	// With the agent runtime (docs/v2/orchestration.md).
 	Plan     *Plan     `json:"plan,omitempty"`
 	Messages []Message `json:"messages,omitempty"`

@@ -454,7 +454,7 @@ func (s *Service) card(ctx context.Context, repo string, i issue, passive bool) 
 func (s *Service) buildCard(ctx context.Context, repo string, i issue, passive, muHeld bool) (card, error) {
 	c := card{repo: repo, issue: i, valid: true, item: board.Item{Repo: repo, Number: i.Number, Title: i.Title,
 		URL: "https://github.com/" + repo + issuePath(i.Number), Stage: "backlog", Author: i.User.Login,
-		CreatedAt: i.Created.UTC(), UpdatedAt: i.Updated.UTC(), StageSince: i.Created.UTC(), AllowedMoves: []string{}}}
+		CreatedAt: i.Created.UTC(), UpdatedAt: i.Updated.UTC(), StageSince: i.Created.UTC(), AllowedMoves: []string{}, AllowedActions: []string{}}}
 	k := key(repo, i.Number)
 	s.timelineMu.Lock()
 	cached := s.timelineByIssue[k]
@@ -880,6 +880,10 @@ func (s *Service) authorizedReady(ctx context.Context, c card, r *record) (strin
 // stage change decided on an older read. A stage change adds the new label
 // first, so the item is never without a stage.
 func (s *Service) labels(ctx context.Context, c card, to string, add, remove []string) error {
+	return s.applyLabels(ctx, c, to, add, remove, true)
+}
+
+func (s *Service) applyLabels(ctx context.Context, c card, to string, add, remove []string, recordHistory bool) error {
 	current := map[string]bool{}
 	for _, l := range c.issue.Labels {
 		current[l.Name] = true
@@ -942,6 +946,9 @@ func (s *Service) labels(ctx context.Context, c card, to string, add, remove []s
 	}
 	if to != "" {
 		slog.Info("item moved", "repo", c.repo, "issue", c.issue.Number, "stage", to)
+	}
+	if !recordHistory {
+		return nil
 	}
 	changed := false
 	if to != "" && to != c.item.Stage {
@@ -1050,11 +1057,16 @@ func (s *Service) Tick(ctx context.Context) {
 				continue
 			}
 			k := key(project.Repo, i.Number)
-			seen[k] = true
 			s.mu.Lock()
 			rec := s.state.data.Items[k]
+			archived := rec != nil && rec.Archived != nil
+			_, isDeleted := s.state.data.Deleted[k]
 			hasActive := rec != nil && (rec.busy() || rec.Closing != nil)
 			s.mu.Unlock()
+			if archived || (isDeleted && i.State == "closed") {
+				continue
+			}
+			seen[k] = true
 			passive := !hasActive && !slices.ContainsFunc(i.Labels, func(l label) bool {
 				return strings.HasPrefix(l.Name, "stage:") && l.Name != "stage:backlog" && l.Name != "stage:done"
 			})
@@ -1207,6 +1219,18 @@ func (s *Service) Tick(ctx context.Context) {
 			s.mu.Unlock()
 			continue
 		}
+		if _, isDeleted := s.state.data.Deleted[k]; isDeleted && c.issue.State == "open" {
+			if err := s.reopenDeletedLocked(ctx, c); err != nil {
+				slog.Warn("dispatcher could not reopen deleted issue", "repo", c.repo, "issue", c.issue.Number, "error", err)
+				unreadable[k] = true
+				s.mu.Unlock()
+				continue
+			}
+			if s.phaseWake {
+				tickWake = true
+			}
+			s.phaseWake = false
+		}
 		if c.issue.State != "open" && s.state.data.Items[k] == nil {
 			s.mu.Unlock()
 			freshCards = append(freshCards, *c)
@@ -1219,8 +1243,13 @@ func (s *Service) Tick(ctx context.Context) {
 			tickWake = true
 		}
 		s.phaseWake = false
+		recAfter := s.state.data.Items[k]
+		_, deletedAfter := s.state.data.Deleted[k]
+		skip := (recAfter != nil && recAfter.Archived != nil) || (deletedAfter && recAfter == nil)
 		s.mu.Unlock()
-		freshCards = append(freshCards, *c)
+		if !skip {
+			freshCards = append(freshCards, *c)
+		}
 	}
 
 	if s.tickParts(ctx, freshCards, tickStart) {
@@ -1430,7 +1459,7 @@ func ghost(k string, r *record) (board.Item, board.Detail) {
 		item = *r.LastItem
 	}
 	item.Blocked, item.BlockedReason, item.OwnerAction = false, nil, nil
-	item.Removed, item.NeedsOwner, item.AllowedMoves = true, false, []string{}
+	item.Removed, item.NeedsOwner, item.AllowedMoves, item.AllowedActions = true, false, []string{}, []string{}
 	runs := append([]board.Run{}, r.Runs...)
 	events := []board.Event{{At: r.Vanished, Kind: "comment", Text: vanishedText}}
 	for _, run := range runs {
@@ -1869,10 +1898,16 @@ func (s *Service) publishView(cards []card, unreadable map[string]bool) {
 	details := map[string]board.Detail{}
 	present := map[string]bool{}
 	for _, c := range cards {
+		k := key(c.repo, c.issue.Number)
+		if r := s.state.data.Items[k]; r != nil && r.Archived != nil {
+			continue
+		}
+		if _, deleted := s.state.data.Deleted[k]; deleted && s.state.data.Items[k] == nil {
+			continue
+		}
 		i, d := s.entry(c)
 		items = append(items, i)
 		freshItems = append(freshItems, i)
-		k := key(c.repo, c.issue.Number)
 		details[k] = d
 		present[k] = true
 		if r := s.state.data.Items[k]; r != nil {
@@ -1887,7 +1922,10 @@ func (s *Service) publishView(cards []card, unreadable map[string]bool) {
 	s.observeNotificationsLocked(freshItems, mergedByKey, unreadable, priorRecords)
 	for k, r := range s.state.data.Items {
 		// The record of a vanished issue keeps a visible entry for a week.
-		if present[k] || unreadable[k] || r.Vanished.IsZero() || utcNow().Sub(r.Vanished) > 7*24*time.Hour {
+		if present[k] || unreadable[k] || r.Archived != nil || r.Vanished.IsZero() || utcNow().Sub(r.Vanished) > 7*24*time.Hour {
+			continue
+		}
+		if _, deleted := s.state.data.Deleted[k]; deleted {
 			continue
 		}
 		i, d := ghost(k, r)
@@ -1898,6 +1936,12 @@ func (s *Service) publishView(cards []card, unreadable map[string]bool) {
 	s.viewMu.Lock()
 	defer s.viewMu.Unlock()
 	for k := range unreadable {
+		if r := s.state.data.Items[k]; r != nil && r.Archived != nil {
+			continue
+		}
+		if _, deleted := s.state.data.Deleted[k]; deleted {
+			continue
+		}
 		if previous, ok := s.details[k]; ok {
 			items = append(items, previous.Item)
 			details[k] = previous
@@ -2031,8 +2075,13 @@ func (s *Service) entry(c card) (board.Item, board.Detail) {
 			}
 		}
 	}
+	var related []board.RelatedTask
+	if r != nil && len(r.Related) > 0 {
+		related = slices.Clone(r.Related)
+	}
 	i.AllowedMoves = moves(c, r)
 	i.AllowedReturns = allowedReturns(c, r)
+	i.AllowedActions = allowedActions(c, r)
 	if r != nil {
 		if round := r.currentRound(); round > 1 {
 			i.Round = round
@@ -2060,7 +2109,7 @@ func (s *Service) entry(c card) (board.Item, board.Detail) {
 		i.AllowedReturns = nil
 		i.WorkStatus = s.computeWorkStatus(c, r, i)
 		slices.SortStableFunc(events, func(a, b board.Event) int { return a.At.Compare(b.At) })
-		return i, board.Detail{Item: i, Body: c.issue.Body, Runs: runs, Events: events, Messages: r.shownMessages(), Rounds: rounds, Facts: taskFacts(c, r)}
+		return i, board.Detail{Item: i, Body: c.issue.Body, Runs: runs, Events: events, Related: related, Messages: r.shownMessages(), Rounds: rounds, Facts: taskFacts(c, r)}
 	}
 	if len(c.undetermined) > 0 {
 		i.Blocked, i.BlockedReason = true, ptr(reasonHistory)
@@ -2129,7 +2178,7 @@ func (s *Service) entry(c card) (board.Item, board.Detail) {
 		i.WorkStatus = status
 	}
 	slices.SortStableFunc(events, func(a, b board.Event) int { return a.At.Compare(b.At) })
-	return i, board.Detail{Item: i, Body: c.issue.Body, Runs: runs, Events: events, Plan: s.planView(c, r, runs), Messages: r.shownMessages(), Rounds: rounds, Facts: taskFacts(c, r)}
+	return i, board.Detail{Item: i, Body: c.issue.Body, Runs: runs, Events: events, Related: related, Plan: s.planView(c, r, runs), Messages: r.shownMessages(), Rounds: rounds, Facts: taskFacts(c, r)}
 }
 
 // refreshItem republishes one item right after a write, so the board and the
@@ -2146,6 +2195,15 @@ func (s *Service) refreshItem(ctx context.Context, repo string, n int, known car
 func (s *Service) publishItem(c card) board.Item {
 	item, detail := s.entry(c)
 	repo, n := item.Repo, item.Number
+	k := key(repo, n)
+	if r := s.state.data.Items[k]; r != nil && r.Archived != nil {
+		s.removeFromBoardLocked(k)
+		return item
+	}
+	if _, deleted := s.state.data.Deleted[k]; deleted && s.state.data.Items[k] == nil {
+		s.removeFromBoardLocked(k)
+		return item
+	}
 	s.viewMu.Lock()
 	defer s.viewMu.Unlock()
 	items := make([]board.Item, 0, len(s.view.Items)+1)
@@ -2162,7 +2220,7 @@ func (s *Service) publishItem(c card) board.Item {
 		items = append(items, item)
 	}
 	s.view.Items, s.view.GeneratedAt = items, utcNow()
-	s.details[key(repo, n)] = detail
+	s.details[k] = detail
 	s.signalView()
 	return item
 }

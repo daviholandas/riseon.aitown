@@ -171,7 +171,7 @@ func (s *Service) returnItem(ctx context.Context, c card, r *record, p *pull) er
 // planNote is why the Lead plans again, as its prompt says it.
 func (r *record) planNote() string {
 	switch {
-	case r.ReplanNote == "" || r.ReplanNote == scopeReplanNote || r.ReplanNote == returnReplanNote || isDivisionReplan(r.ReplanNote):
+	case r.ReplanNote == "" || r.ReplanNote == scopeReplanNote || r.ReplanNote == returnReplanNote || r.ReplanNote == editReplanNote || isDivisionReplan(r.ReplanNote):
 		return r.ReplanNote
 	}
 	return replanPrompt + r.ReplanNote

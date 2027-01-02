@@ -83,7 +83,7 @@ func allowedReturns(c card, r *record) []string {
 	if !c.valid || c.issue.State != "open" {
 		return nil
 	}
-	if r != nil && (r.Closing != nil || r.Closed != nil || r.ReturnIntent != nil || r.Return != "") {
+	if r != nil && (r.Closing != nil || r.Closed != nil || r.Archived != nil || r.Deleting != nil || r.isReturning()) {
 		return nil
 	}
 	if returnBlockedByTrust(c, r) {
@@ -462,11 +462,17 @@ func (s *Service) validateReturnLocked(ctx context.Context, c card, rec *record,
 			return &itemActionError{http.StatusConflict, "O texto desta task não é confiável. Resolva o bloqueio antes de devolver."}
 		}
 	}
+	if rec != nil && rec.Archived != nil {
+		return &itemActionError{http.StatusConflict, "Esta task está arquivada."}
+	}
+	if rec != nil && rec.Deleting != nil {
+		return &itemActionError{http.StatusConflict, "Esta task está sendo excluída."}
+	}
 	if rec != nil && rec.Closing != nil {
 		return &itemActionError{http.StatusConflict, "Esta task está sendo encerrada."}
 	}
 	if rec != nil && rec.isReturning() {
-		return &itemActionError{http.StatusConflict, "Já há uma devolução em andamento."}
+		return &itemActionError{http.StatusConflict, msgReturningTask}
 	}
 	if c.issue.State != "open" || (rec != nil && rec.Closed != nil) || c.item.Stage == "done" {
 		return &itemActionError{http.StatusConflict, "Esta task não pode ser devolvida."}
@@ -531,7 +537,7 @@ func (s *Service) refineItemHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx := withOrigin(r.Context(), actorOwner, sourceDashboard)
 	s.edit(w, r, func(c card, rec *record) {
-		if c.issue.State != "open" || rec.Closed != nil || rec.Closing != nil || rec.isReturning() || rec.busy() {
+		if c.issue.State != "open" || rec.Closed != nil || rec.Archived != nil || rec.Deleting != nil || rec.Closing != nil || rec.isReturning() || rec.busy() {
 			item, _ := s.entry(c)
 			reply(w, http.StatusConflict, map[string]any{"error": "Esta task não pode ir para refinamento agora.", "item": item})
 			return
@@ -713,7 +719,8 @@ func (s *Service) processReturnLocked(ctx context.Context, c *card, r *record) e
 			remove = []string{"blocked"}
 		}
 		if c.item.Stage != ri.To || len(remove) > 0 {
-			if err := s.labels(ctx, *c, ri.To, nil, remove); err != nil {
+			// Skip the generic moved/unblocked events: finishReturnLocked emits one returned event atomically.
+			if err := s.applyLabels(ctx, *c, ri.To, nil, remove, false); err != nil {
 				ri.Error = "O GitHub não confirmou a atualização das labels. A tentativa continuará automaticamente."
 				_ = s.save()
 				return err
@@ -1043,14 +1050,13 @@ func (s *Service) finishReturnLocked(ctx context.Context, c *card, r *record, p 
 		r.ReturnSummary = summary
 	}
 
-	detail, _ := json.Marshal(map[string]any{"round": nextRound, "keep_code": ri.KeepCode})
 	s.tellLocked(withOrigin(ctx, ri.Actor, ri.Source), store.Event{
 		Task:   key(c.repo, c.issue.Number),
 		Kind:   "returned",
 		From:   ri.From,
 		To:     ri.To,
 		Reason: ri.Reason,
-		Detail: detail,
+		Detail: eventDetail(map[string]any{"round": nextRound, "keep_code": ri.KeepCode}),
 	})
 	slog.Info("item returned by owner", "repo", c.repo, "issue", c.issue.Number, "from", ri.From, "to", ri.To, "round", nextRound, "keep_code", ri.KeepCode, "was_merged", ri.WasMerged)
 	r.ReturnIntent, r.Return = nil, ""

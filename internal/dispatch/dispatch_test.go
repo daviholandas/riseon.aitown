@@ -205,6 +205,12 @@ func (f *fakeGitHub) issueRequest(w http.ResponseWriter, r *http.Request, rest s
 	case tail == "" && r.Method == "PATCH":
 		var req map[string]string
 		_ = json.NewDecoder(r.Body).Decode(&req)
+		if title, ok := req["title"]; ok {
+			target.Title = title
+			e := timelineEntry{Event: "renamed", Actor: &identity{testBot}, Created: utcNow()}
+			e.Rename.To = title
+			f.appendEvent(n, e)
+		}
 		if body, ok := req["body"]; ok {
 			target.Body = body
 			if n == 12 {
