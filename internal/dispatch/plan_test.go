@@ -18,9 +18,10 @@ func testPart(id string, deps ...string) board.PartSpec {
 // planSummary is the answer of a Lead that divides the work.
 func planSummary(parts ...board.PartSpec) string {
 	var out map[string]any
-	if err := json.Unmarshal([]byte(specOutput), &out); err != nil {
+	if err := json.Unmarshal([]byte(agentSpecOutput), &out); err != nil {
 		panic(err)
 	}
+	out["division_reason"] = "As partes têm arquivos distintos e contrato claro."
 	out["plan"] = planSpec{Contract: "Each part writes its own file.", Parts: parts}
 	b, err := json.Marshal(out)
 	if err != nil {
@@ -152,10 +153,13 @@ func TestPlanInSpecification(t *testing.T) {
 		t.Error("a block the factory did not write was accepted")
 	}
 	prompt := f.lastPrompt("lead")
-	for _, want := range []string{"Dividing the work", `cli "claude"`, `cli "hermes"`, "one run at a time", "tokens are left"} {
+	for _, want := range []string{"Dividing the work", "division_reason", `cli "claude"`, `cli "codex"`, `cli "pi"`, "tokens are left"} {
 		if !strings.Contains(prompt, want) {
 			t.Errorf("Lead prompt without %q", want)
 		}
+	}
+	if strings.Contains(prompt, `cli "hermes"`) {
+		t.Errorf("Lead prompt listed hermes outside the engineering team: %s", prompt)
 	}
 }
 
@@ -213,7 +217,9 @@ func TestPlanNeedsTheAgentRuntime(t *testing.T) {
 	f.s.mu.Lock()
 	defer f.s.mu.Unlock()
 	got := f.s.checkLeadPlanLocked(&record{}, output.lead)
-	if !slices.ContainsFunc(got, func(p board.RunProblem) bool { return strings.Contains(p.Problem, "campo não permitido") }) {
+	if !slices.ContainsFunc(got, func(p board.RunProblem) bool {
+		return strings.Contains(p.Problem, "não permitido") || strings.Contains(p.Problem, "não permitidos")
+	}) {
 		t.Fatalf("problems: %+v", got)
 	}
 }
