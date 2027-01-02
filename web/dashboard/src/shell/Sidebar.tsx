@@ -96,7 +96,7 @@ export function Sidebar({ desktop, open, onClose, onExpand, toggleRef }: Props) 
           })}
         </nav>
 
-        {state.route.view === 'board' && <BoardFilters collapsed={desktop && !open} onExpand={onExpand} />}
+        {(state.route.view === 'board' || state.route.view === 'archive') && <BoardFilters collapsed={desktop && !open} onExpand={onExpand} choose={choose} />}
         {state.route.view === 'detail' && <TaskMenu collapsed={desktop && !open} onExpand={onExpand} choose={choose} />}
 
         <div className="sidebar-group sidebar-bottom" role="group" aria-label={t('nav.actionsLabel')}>
