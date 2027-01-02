@@ -23,11 +23,9 @@ jobs:
         with:
           sops-test-tools: "true"
       - name: Vet and race tests
-        env:
-          CGO_ENABLED: "1"
         run: |
-          go vet ./...
-          go test -race -count=1 ./...
+          CGO_ENABLED=1 go vet ./...
+          bash scripts/test-race.sh
       - name: Build CLI, broker, egress proxy and credential gateway matrix
         run: |
           mkdir -p dist
