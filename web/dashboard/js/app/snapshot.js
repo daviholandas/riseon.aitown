@@ -12,9 +12,13 @@ export function captureUiSnapshot(root) {
   const active = document.activeElement;
   let focusKey = null;
   let focusId = null;
+  let selection = null;
   if (active && root.contains(active)) {
     if (active.dataset && active.dataset.focusKey) focusKey = active.dataset.focusKey;
     else if (active.id) focusId = active.id;
+    if ((focusKey || focusId) && typeof active.selectionStart === 'number' && typeof active.selectionEnd === 'number') {
+      selection = [active.selectionStart, active.selectionEnd];
+    }
   }
   const boardEl = root.querySelector('.kanban-board');
   const mobileBarEl = root.querySelector('.mobile-stage-bar');
@@ -31,6 +35,7 @@ export function captureUiSnapshot(root) {
   return {
     focusKey,
     focusId,
+    selection,
     winX: window.scrollX,
     winY: window.scrollY,
     boardScrollLeft: boardEl ? boardEl.scrollLeft : null,
@@ -97,5 +102,12 @@ export function restoreUiSnapshot(root, snap) {
   }
   if (target && typeof target.focus === 'function') {
     target.focus({ preventScroll: true });
+    if (snap.selection && typeof target.setSelectionRange === 'function') {
+      try {
+        target.setSelectionRange(snap.selection[0], snap.selection[1]);
+      } catch {
+        // Input types such as email or number reject selection ranges.
+      }
+    }
   }
 }
