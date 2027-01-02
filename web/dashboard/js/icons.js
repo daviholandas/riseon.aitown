@@ -2,7 +2,14 @@
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 
-const PATHS = {
+export const PATHS = {
+  menu: ['M4 7h16', 'M4 12h16', 'M4 17h16'],
+  'dock-overview': ['M3 10.5L12 3l9 7.5V21h-6v-6H9v6H3z'],
+  'dock-board': ['M3 4h5v16H3zM10 4h4v11h-4zM16 4h5v16h-5z'],
+  'dock-agents': ['M6 7l6-4 6 4v7l-6 4-6-4z', 'M12 8.5a2 2 0 1 0 0 4 2 2 0 1 0 0-4z'],
+  'dock-metrics': ['M4 20h16M7 16v-4M12 16V8M17 16v-6'],
+  'nav-factory': ['M12 3l8 4.5v9L12 21l-8-4.5v-9L12 3z', 'M12 12l8-4.5', 'M12 12v9', 'M12 12L4 7.5'],
+  bell: ['M6 16v-5a6 6 0 0 1 12 0v5l1.5 2h-15L6 16z', 'M10 21h4'],
   ok: ['M5 12.5l4.5 4.5L19 7.5'],
   no: ['M6.5 6.5l11 11', 'M17.5 6.5l-11 11'],
   alert: ['M12 5v8', 'M12 17.5v.5', 'M10.3 3.6L2.4 17.3A2 2 0 0 0 4.1 20h15.8a2 2 0 0 0 1.7-2.7L13.7 3.6a2 2 0 0 0-3.4 0z'],

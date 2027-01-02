@@ -8,6 +8,7 @@ const browser = await launchBrowser();
 const detail = '#item/octo-org/example/12';
 try {
   await browser.send('Security.setIgnoreCertificateErrors', { ignore: true });
+  await browser.setViewport(1440, 900, false); // the header has "Nova task" on a desktop width
   await browser.goto(url + detail);
   await browser.waitFor(`document.querySelector('#login-password')`);
   assert.equal(await browser.evalJs(`fetch('/api/v1/board').then((r) => r.status)`), 401);
@@ -33,7 +34,7 @@ try {
   await move('Pronto', 'ready', true);
   await move('Backlog', 'backlog', false);
 
-  await browser.evalJs(`Array.from(document.querySelectorAll('header button')).find((b) => b.textContent.includes('Novo item')).click()`);
+  await browser.evalJs(`document.querySelector('[data-focus-key="sidebar-new-item"]').click()`);
   await browser.waitFor(`document.querySelector('#new-item-title')`);
   await browser.evalJs(`
     document.querySelector('#new-item-title').value = 'Dashboard integration item';

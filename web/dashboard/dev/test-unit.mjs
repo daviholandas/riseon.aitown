@@ -3,6 +3,7 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { pickActiveTask } from '../js/app/active-task.js';
 import {
   NO_DATA,
   agentText,
@@ -1776,4 +1777,20 @@ test('factory health renders hostile text as text and links only https', () => {
   const nodes = collectNodes(withFakeDoc(() => renderHealthView(state, { investigate() {} })));
   assert.equal(nodes.filter((n) => n.tagName === 'img' || n.tagName === 'a').length, 0);
   assert.equal(nodes.filter((n) => n.tagName === 'button' && n.dataset?.fingerprint === 'a').length, 1);
+});
+
+test('pickActiveTask picks latest running/queued task, else last task with a run, else null', () => {
+  assert.equal(pickActiveTask(null), null);
+  assert.equal(pickActiveTask([]), null);
+  assert.equal(pickActiveTask([{ repo: 'octo/a', number: 1, run: null }]), null);
+
+  const pastOld = { repo: 'octo/a', number: 1, updated_at: '2026-12-01T10:00:00Z', run: { state: 'succeeded', started_at: '2026-12-01T09:00:00Z', finished_at: '2026-12-01T10:00:00Z' } };
+  const pastNew = { repo: 'octo/a', number: 2, updated_at: '2026-12-01T11:00:00Z', run: { state: 'failed', started_at: '2026-12-01T10:30:00Z', finished_at: '2026-12-01T11:00:00Z' } };
+  const activeOld = { repo: 'octo/a', number: 3, updated_at: '2026-12-01T08:00:00Z', run: { state: 'running', started_at: '2026-12-01T08:00:00Z', finished_at: null } };
+  const activeNew = { repo: 'octo/a', number: 4, updated_at: '2026-12-01T09:30:00Z', run: { state: 'queued', started_at: '2026-12-01T09:30:00Z', finished_at: null } };
+
+  assert.equal(pickActiveTask([pastOld, pastNew]).number, 2);
+  assert.equal(pickActiveTask([pastNew, activeOld]).number, 3);
+  assert.equal(pickActiveTask([pastNew, activeOld, activeNew]).number, 4);
+  assert.equal(pickActiveTask([{ repo: 'octo/a', number: 9, run: null }, pastOld]).number, 1);
 });

@@ -1,0 +1,66 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { state } from '../js/app/shell.js';
+import { LegacyView } from './bridge/LegacyView';
+import { Login } from './login/Login';
+import { FactoryEmpty } from './shell/FactoryEmpty';
+import { Header } from './shell/Header';
+import { MobileDock } from './shell/MobileDock';
+import { Sidebar } from './shell/Sidebar';
+import { StaleBanner } from './shell/StaleBanner';
+import { useMediaQuery } from './ui/hooks';
+
+const DESKTOP = '(min-width: 1024px)';
+const SIDEBAR_KEY = 'factory_dashboard_sidebar_open';
+
+function readSidebarOpen(): boolean {
+  try {
+    return localStorage.getItem(SIDEBAR_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+// version changes on every commit, so that React draws the mutable state again.
+export function App(_: { version: number }) {
+  const desktop = useMediaQuery(DESKTOP);
+  const [desktopOpen, setDesktopOpen] = useState(readSidebarOpen);
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  const toggleRef = useRef<HTMLButtonElement>(null);
+
+  useEffect(() => {
+    if (desktop && drawerOpen) setDrawerOpen(false);
+  }, [desktop, drawerOpen]);
+
+  const toggle = useCallback(() => {
+    if (desktop) {
+      setDesktopOpen((prev) => {
+        const next = !prev;
+        try {
+          localStorage.setItem(SIDEBAR_KEY, next ? '1' : '0');
+        } catch {
+          // ignore storage errors
+        }
+        return next;
+      });
+    } else {
+      setDrawerOpen((prev) => !prev);
+    }
+  }, [desktop]);
+
+  const closeDrawer = useCallback(() => setDrawerOpen(false), []);
+
+  if (state.auth === 'unauthenticated') return <Login />;
+  const open = desktop ? desktopOpen : drawerOpen;
+  return (
+    <>
+      <Header open={open} onToggle={toggle} toggleRef={toggleRef} />
+      <Sidebar desktop={desktop} open={open} onClose={closeDrawer} toggleRef={toggleRef} />
+      {/* Behind the open drawer nothing takes the focus: only the header and the menu stay reachable. */}
+      <div className={desktopOpen ? 'workspace is-sidebar-open' : 'workspace is-sidebar-closed'} inert={!desktop && open}>
+        <StaleBanner />
+        {state.route.view === 'factory' ? <FactoryEmpty /> : <LegacyView />}
+      </div>
+      {!desktop && <MobileDock inert={open} />}
+    </>
+  );
+}

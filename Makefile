@@ -108,7 +108,7 @@ backup-restore-drill:
 e2e-bright:
 	@bash tests/e2e/bright/run.sh
 
-.PHONY: hermes-test dashboard-test
+.PHONY: hermes-test dashboard-build dashboard-test
 hermes-test: ## Runner, run history and model selection of the Hermes image (needs uv)
 	uv run --no-project --with pyyaml==6.0.3 python nodes/bright/images/hermes/test_model_control.py
 	python3 nodes/bright/images/hermes/test_run_trace.py
@@ -116,6 +116,19 @@ hermes-test: ## Runner, run history and model selection of the Hermes image (nee
 	python3 -I factory/tests/sandbox_plugin_test.py
 	python3 -m unittest factory.telegram.test_plugin
 
-dashboard-test: ## Dashboard unit and headless Chrome tests (needs node and Chrome)
+# The Node version is the one of .mise.toml: from the PATH (mise shims, CI) or else through mise.
+NPM ?= $(if $(shell command -v npm 2>/dev/null),npm,mise x -- npm)
+DASHBOARD := web/dashboard
+
+# npm writes this file on install, so the packages are installed again only when the manifest or the lock changed.
+$(DASHBOARD)/node_modules/.package-lock.json: $(DASHBOARD)/package.json $(DASHBOARD)/package-lock.json
+	cd $(DASHBOARD) && $(NPM) ci --ignore-scripts --no-audit --no-fund
+	@touch $@
+
+dashboard-build: $(DASHBOARD)/node_modules/.package-lock.json ## Type-check and build the dashboard into web/dashboard/dist
+	cd $(DASHBOARD) && $(NPM) run typecheck && $(NPM) run build
+
+dashboard-test: dashboard-build ## Dashboard unit and headless Chrome tests (needs node and Chrome)
 	node --test web/dashboard/dev/test-unit.mjs
 	node --test web/dashboard/dev/test-browser.mjs
+	node --test web/dashboard/dev/test-shell-browser.mjs

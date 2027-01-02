@@ -187,7 +187,7 @@ func (s *Service) Handler() http.Handler {
 	mux.HandleFunc("GET /api/v1/health/factory", s.getFactoryHealth)
 	mux.HandleFunc("POST /api/v1/health/factory/investigate", s.postInvestigate)
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, _ *http.Request) { fail(w, 404, "Rota não encontrada.") })
-	mux.Handle("/", http.FileServerFS(os.DirFS(s.cfg.StaticDir)))
+	mux.Handle("/", newStaticHandler(os.DirFS(s.cfg.StaticDir)))
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("Referrer-Policy", "no-referrer")

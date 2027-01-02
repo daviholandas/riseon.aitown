@@ -23,6 +23,7 @@ This directory documents the core architectural decisions behind **AI Town** (`r
 | [ADR-0015](ADR-0015-factory-v2.md) | Factory V2 | Accepted |
 | [ADR-0016](ADR-0016-agent-clis-and-coordinator.md) | Agent CLIs coordinated by Hermes | Accepted |
 | [ADR-0017](ADR-0017-pi-replaces-omp.md) | pi replaces omp | Accepted |
+| [ADR-0018](ADR-0018-react-dashboard.md) | React and TypeScript for the dashboard | Accepted |
 
 ## Naming & Convention
 
