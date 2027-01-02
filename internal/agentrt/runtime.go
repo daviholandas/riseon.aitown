@@ -23,6 +23,9 @@ type Config struct {
 	Hosts       map[CLI]Host
 	MaxRuns     int
 	CLIMaxRuns  map[CLI]int
+	// Unapproved CLIs can be signed in to and checked, and take no run. GET /clis shows them as not available,
+	// so nothing picks them.
+	Unapproved  map[CLI]bool
 	Silence     time.Duration
 	LoopCount   int
 	CancelGrace time.Duration

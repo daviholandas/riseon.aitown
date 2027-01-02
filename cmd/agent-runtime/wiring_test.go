@@ -29,3 +29,14 @@ func TestHostWiring(t *testing.T) {
 		t.Fatal("missing socket reported available")
 	}
 }
+
+// agy is registered before it is approved, so the owner can sign in and check it.
+func TestAGYNeedsApprovalForWork(t *testing.T) {
+	for value, want := range map[string]bool{"": true, "0": true, "1": false} {
+		t.Setenv("AITOWN_AGENT_AGY_APPROVED", value)
+		_, connectors, _ := dependencies()
+		if connectors[agentrt.AGY] == nil || unapproved()[agentrt.AGY] != want {
+			t.Errorf("APPROVED=%q: connector %v, unapproved %v", value, connectors[agentrt.AGY], unapproved()[agentrt.AGY])
+		}
+	}
+}

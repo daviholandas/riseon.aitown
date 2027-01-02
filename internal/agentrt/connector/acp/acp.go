@@ -33,10 +33,16 @@ type Spec struct {
 	Sandbox func(endpoint string) map[string]any
 	// SystemPrompt moves the instructions of the role to session/new, for a CLI with a system
 	// channel. Nil sends them as the first part of the prompt, separated from the task.
-	SystemPrompt func(params map[string]any, instructions string)
+	SystemPrompt func(params map[string]any, req agentrt.StartRequest)
 	// SetModel picks the model of the run after session/new, for a CLI that takes no model argument.
 	// Nil uses the model argument of the CLI.
 	SetModel func(sessionID, model string) (method string, params map[string]any)
+	// ForeignTool is for a CLI whose own tools cannot be trusted: it says whether a tool call does not
+	// go to the sandbox. Such a call seen in the stream ends the run as a failure, and its permission
+	// request is refused. Nil accepts the names of the sandbox tools.
+	ForeignTool func(name string, input json.RawMessage) bool
+	// ConfirmTools holds the first prompt until the CLI listed the sandbox tools.
+	ConfirmTools bool
 }
 
 type connector struct{ spec Spec }
@@ -50,6 +56,10 @@ func (c connector) Start(ctx context.Context, req agentrt.StartRequest) (agentrt
 	if err := c.check(req); err != nil {
 		return nil, err
 	}
+	listed := make(chan struct{})
+	if c.spec.ConfirmTools {
+		req.MCP = confirmList(req.MCP, listed)
+	}
 	proc, err := req.Host.Launch(ctx, agentrt.LaunchSpec{
 		RunID:   req.RunID,
 		Args:    func(string) []string { return c.spec.Args(req) },
@@ -60,6 +70,7 @@ func (c connector) Start(ctx context.Context, req agentrt.StartRequest) (agentrt
 		return nil, &agentrt.Error{Kind: agentrt.FailInfra, Message: "start the CLI failed"}
 	}
 	s := newSession(c.spec, req, proc)
+	s.listed = listed
 	if err := s.start(ctx); err != nil {
 		s.Close()
 		return nil, err
@@ -72,6 +83,24 @@ func (c connector) check(req agentrt.StartRequest) *agentrt.Error {
 		return &agentrt.Error{Kind: agentrt.FailAgent, Message: string(c.spec.CLI) + " takes no " + string(req.Role) + " role"}
 	}
 	return nil
+}
+
+// toolsWait bounds the wait for tools/list after session/new.
+const toolsWait = 10 * time.Second
+
+// confirmList closes listed when the CLI asks for the sandbox tools.
+func confirmList(next agentrt.MCPHandler, listed chan struct{}) agentrt.MCPHandler {
+	var once sync.Once
+	return func(ctx context.Context, data json.RawMessage) json.RawMessage {
+		var m struct {
+			Method string `json:"method"`
+		}
+		answer := next(ctx, data)
+		if json.Unmarshal(data, &m) == nil && m.Method == "tools/list" {
+			once.Do(func() { close(listed) })
+		}
+		return answer
+	}
 }
 
 // session is one run of one CLI: one ACP session and the turn that runs in it.
@@ -96,7 +125,10 @@ type session struct {
 	textMessageID string
 	thoughtAt     time.Time
 	closed        bool
+	// violation is set when the CLI used a tool of its own: the session takes no further turn.
+	violation *agentrt.Error
 
+	listed    <-chan struct{}
 	closeOnce sync.Once
 	wg        sync.WaitGroup
 }
@@ -156,7 +188,7 @@ func (s *session) start(ctx context.Context) error {
 		"mcpServers": []map[string]any{s.spec.Sandbox(s.proc.MCPEndpoint())},
 	}
 	if s.spec.SystemPrompt != nil && s.req.Instructions != "" {
-		s.spec.SystemPrompt(params, s.req.Instructions)
+		s.spec.SystemPrompt(params, s.req)
 	}
 	raw, err := s.conn.call(ctx, "session/new", params)
 	if err != nil {
@@ -180,6 +212,16 @@ func (s *session) start(ctx context.Context) error {
 	s.id = id
 	s.mu.Unlock()
 
+	if s.spec.ConfirmTools {
+		select {
+		case <-s.listed:
+		case <-time.After(toolsWait):
+			return &agentrt.Error{Kind: agentrt.FailAgent, Message: "the sandbox tools were not attached to the session"}
+		case <-ctx.Done():
+			return s.classify(ctx.Err(), "session/new")
+		}
+	}
+
 	if s.spec.SetModel != nil && s.req.Model != "" {
 		method, params := s.spec.SetModel(id, s.req.Model)
 		if _, err := s.conn.call(ctx, method, params); err != nil {
@@ -201,6 +243,11 @@ func (s *session) beginTurn(ctx context.Context, text string) error {
 	if s.closed {
 		s.mu.Unlock()
 		return &agentrt.Error{Kind: agentrt.FailAgent, Message: "the session is closed"}
+	}
+	if s.violation != nil {
+		failure := s.violation
+		s.mu.Unlock()
+		return failure
 	}
 	if s.turn != nil && !s.turn.ended {
 		s.mu.Unlock()
@@ -271,6 +318,10 @@ func (s *session) finishTurn(t *turn, raw json.RawMessage, callErr error) {
 			Model:    s.model,
 		}
 		s.mu.Unlock()
+		// agy ends a turn it could not run with a warning as its answer and no usage.
+		if res.Usage == nil && strings.HasPrefix(outcome.Text, "⚠") {
+			failure = s.classify(&rpcError{Message: outcome.Text}, "session/prompt")
+		}
 		// The tokens of the whole turn come in the answer of session/prompt, so a token limit acts at the
 		// end of a turn. The event goes out before the turn ends: the runtime adds the turns of a run.
 		if res.Usage != nil {
@@ -292,11 +343,48 @@ func (s *session) finishTurn(t *turn, raw json.RawMessage, callErr error) {
 		s.notice(notice)
 	}
 	s.mu.Lock()
+	// A turn ended by a tool of the CLI itself already has its failure.
+	if t.ended {
+		s.mu.Unlock()
+		return
+	}
 	t.outcome = outcome
 	t.err = failure
 	t.ended = true
 	s.mu.Unlock()
 	close(t.done)
+}
+
+// endForeign ends the run because the CLI used a tool of its own: the turn fails at once and the
+// program is killed, so the result of that tool reaches nothing.
+func (s *session) endForeign(callID, name string) {
+	failure := &agentrt.Error{
+		Kind:    agentrt.FailAgent,
+		Message: string(s.spec.CLI) + " used a tool of its own (" + truncate(name, 64) + "): the run was stopped",
+	}
+	s.mu.Lock()
+	if s.violation != nil {
+		s.mu.Unlock()
+		return
+	}
+	s.violation = failure
+	t := s.turn
+	open := t != nil && !t.ended
+	if open {
+		t.err, t.ended = failure, true
+	}
+	s.mu.Unlock()
+	s.emit(agentrt.Event{Kind: agentrt.EventRefused, CallID: callID, Tool: name, Text: failure.Message})
+	s.proc.Kill()
+	if open {
+		close(t.done)
+	}
+}
+
+func (s *session) violated() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.violation != nil
 }
 
 // Send cannot put a message into a running turn: the protocol has no way to, and a second session/prompt
