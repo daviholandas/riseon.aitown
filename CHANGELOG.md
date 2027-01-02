@@ -13,6 +13,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **A full disk:** when pruning old build cache does not free enough, the watchdog removes all unused build cache.
 - The dashboard and the alerts say when the factory acts, and when the automatic continuations are used up.
 
+### Added (Housekeeper: the factory investigates itself)
+- **Investigation of the factory's own problems:** when the watchdog gives up, a problem comes back 3 times in 7 days, or a task stays stopped because of the factory, an agent studies it on a checkout of the factory repository. Code decides when; at most 3 a day, tasks first.
+- **Fixes only as draft pull requests:** the dispatcher refuses protected paths, large or unusual changes, secrets and anything that identifies the installation. Only the owner merges.
+- **Factory health page** on the dashboard and a screen in the Telegram panel: what is open, what was repaired by itself, what was found and what waits for the owner. See `docs/v2/housekeeper.md`.
+
 ### Fixed (CI feedback and staging)
 - **The Engineer sees why CI failed:** the evidence now has the log of the job that failed, not only of the required check that reports on it, and its end without the cleanup of the job. A log that cannot be read is logged with the reason (usually the missing **Actions: read** permission of the GitHub App).
 - **A project without staging says so:** after the merge the card waits for the owner with "Homologação não configurada" and how to finish it, instead of waiting for a publication that will not happen.

@@ -59,6 +59,7 @@ Callback data never carries text, titles or repository names. A task is referred
 | `metrics:<today\|7d\|30d>` | Runs, tokens and share in cache, average time, done, median lead time and wait for the owner, interventions (see [Delivery metrics](metrics.md)) |
 | `servers` | `bright` and `handover` |
 | `projects` | Connected projects |
+| `health` | Problems of the factory itself: open, waiting for the owner and solved without them (see [Housekeeper](housekeeper.md)) |
 | `new` | Models of a new task |
 | `help` | What each command does |
 

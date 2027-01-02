@@ -113,7 +113,7 @@ On a failing required GitHub Actions check, the dispatcher tries a separately sc
 
 - One canonical table in `internal/dispatch/problem_type.go` maps every dispatcher/runner stop reason to one type (`infrastructure`, `provider`, `task`, `decision`, or `unknown`), who acts today, the concrete dashboard action available today, a grouping `cause_key`, and whether the stop counts against task attempts. An AST test fails when a new reason constant or literal callsite has no explicit entry in the table (explicit `unknown` entries are accepted for unproven Hermes exits such as `hermes_generic`, `hermes_incomplete`, and `unconfirmed_result`).
 - Types are assigned strictly from recorded dispatcher and runner facts (never from repository text, command output, or agent prose).
-- When a card is blocked and no automatic continuation is pending, `needs_owner` is `true` and the text gives the concrete dashboard action available today (`Tentar novamente`, `Responder e continuar`, move to Refinamento, renew login, etc.). Only a pending [automatic continuation](#continuation-after-an-infrastructure-stop) and an active automatic format correction report `needs_owner: false`.
+- When a card is blocked and no automatic continuation is pending, `needs_owner` is `true` and the text gives the concrete dashboard action available today (`Tentar novamente`, `Responder e continuar`, move to Refinamento, renew login, etc.). Only a pending [automatic continuation](#continuation-after-an-infrastructure-stop) and an active automatic format correction report `needs_owner: false`. Stops that remain are investigated by the [Housekeeper](housekeeper.md).
 - Infrastructure stops (`infrastructure`: `sandbox_memory`, `factory`, `interrupted`, `checkout_lost`, `stop_not_confirmed`) do not consume task revision rounds or the 50-run attempt budget (bounded by a hard ceiling of 100 total runs).
 - Some infrastructure stops continue by themselves, as described below.
 - Telegram alerts include the type, who acts today, and the concrete action, and group duplicate alerts for the same `infrastructure` or `provider` `cause_key` across tasks within a 30-minute window. When the window expires or the provider recovers, the dispatcher sends one durable summary message listing how many tasks stopped and a bounded list of the affected items (surviving restarts).
@@ -138,6 +138,11 @@ A stopped task goes on without the owner only after the dispatcher has verified 
 ![Problem panel and run history of a failed run](img/run-history.png)
 
 ![Reason for a provider switch in the run history](img/provider-switch.png)
+
+## Problems of the factory itself
+
+The [Housekeeper](housekeeper.md) investigates them and proposes the fix in a draft pull request. The dashboard shows them on
+**Saúde da factory**.
 
 ## Delivery metrics
 

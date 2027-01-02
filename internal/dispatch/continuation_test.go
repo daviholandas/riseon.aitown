@@ -38,7 +38,7 @@ func feed(t *testing.T, f *fixture, at time.Time, targets ...string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	writeTest(t, dir, healthFeedFileName, string(data))
+	writeTest(t, dir, healthFileName, string(data))
 	f.s.cfg.HealthDir = dir
 }
 
@@ -95,7 +95,7 @@ func TestFactoryStopContinuesOnceTheServicesAreHealthy(t *testing.T) {
 func TestFactoryStopContinuesWhenTheFeedIsStale(t *testing.T) {
 	f := blockedByLauncher(t)
 	age(f, time.Minute)
-	feed(t, f, utcNow().Add(-healthMaxAge-time.Minute), "credential-gateway")
+	feed(t, f, utcNow().Add(-healthStaleAfter-time.Minute), "credential-gateway")
 	f.until(t, func() bool { return !f.blocked() })
 }
 
@@ -242,17 +242,17 @@ func TestReadHealthTakesAnythingDoubtfulAsUnknown(t *testing.T) {
 		"bad state":     {strings.Replace(valid, `"open"`, `"healthy"`, 1), false},
 		"long evidence": {strings.Replace(valid, `"evidence":""`, `"evidence":"`+strings.Repeat("a", healthMaxEvidence+1)+`"`, 1), false},
 		"oversized":     {valid + strings.Repeat(" ", healthMaxBytes), false},
-		"stale":         {strings.ReplaceAll(valid, at, now.Add(-healthMaxAge-time.Second).Format(time.RFC3339)), false},
+		"stale":         {strings.ReplaceAll(valid, at, now.Add(-healthStaleAfter-time.Second).Format(time.RFC3339)), false},
 		"from tomorrow": {strings.ReplaceAll(valid, at, now.Add(24*time.Hour).Format(time.RFC3339)), false},
 	} {
 		t.Run(name, func(t *testing.T) {
-			writeTest(t, s.cfg.HealthDir, healthFeedFileName, test.body)
+			writeTest(t, s.cfg.HealthDir, healthFileName, test.body)
 			if _, ok := s.readHealth(now); ok != test.ok {
 				t.Fatalf("ok=%v", ok)
 			}
 		})
 	}
-	path := filepath.Join(s.cfg.HealthDir, healthFeedFileName)
+	path := filepath.Join(s.cfg.HealthDir, healthFileName)
 	if err := os.Remove(path); err != nil {
 		t.Fatal(err)
 	}
@@ -272,7 +272,7 @@ func TestReadHealthReadsWhatTheWatchdogWrites(t *testing.T) {
 		t.Fatal(err)
 	}
 	s := &Service{cfg: Config{HealthDir: t.TempDir()}}
-	writeTest(t, s.cfg.HealthDir, healthFeedFileName, string(data))
+	writeTest(t, s.cfg.HealthDir, healthFileName, string(data))
 	got, ok := s.readHealth(time.Date(2026, 1, 2, 3, 5, 0, 0, time.UTC))
 	if !ok || len(got.Problems) != 2 || got.Problems[0].Evidence == "" || got.Problems[1].SolvedAt.IsZero() {
 		t.Fatalf("ok=%v %+v", ok, got)

@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"encoding/json"
 	"io"
-	"log/slog"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -68,7 +67,6 @@ func (s *Service) readHealth(now time.Time) (healthFeed, bool) {
 	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.DisallowUnknownFields()
 	if dec.Decode(&feed) != nil || dec.Decode(new(json.RawMessage)) != io.EOF || !feed.valid(now) {
-		slog.Warn("the health feed of the watchdog is old or not valid")
 		return healthFeed{}, false
 	}
 	return feed, true
